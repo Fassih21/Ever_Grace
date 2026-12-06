@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input";
 import { PatientGenderSelect } from "@/components/patient-gender-select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { METHODS, useServices, type Method } from "@/lib/shared";
-import { buildInvoicePdf, downloadBlob } from "@/lib/invoice";
-import { fmtDate, fmtTime, money, normPhone, todayPK } from "@/lib/format";
+import { downloadBlob } from "@/lib/invoice";
+import { fmtDate, money, normPhone, todayPK } from "@/lib/format";
+import { findVisitInvoice, invoicePayment, makeSavedVisitInvoicePdf, makeVisitInvoicePdf, saveVisitInvoice, type VisitInvoice } from "@/lib/visit-invoices";
 
 export type InvTarget = { name: string; phone: string; gender?: string | null };
 type Row = { name: string; price: string; qty: string };
@@ -36,7 +37,6 @@ function Form({ target }: { target: InvTarget }) {
   const ph = normPhone(phone), targetPhone = normPhone(target.phone);
   const [date, setDate] = useState(todayPK());
   const [time, setTime] = useState(() => new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit" }));
-  const t12 = time ? fmtTime(time, true) : "";
   const [rows, setRows] = useState<Row[]>([blank()]);
   const [disc, setDisc] = useState("");
   const [pct, setPct] = useState(false);
@@ -46,27 +46,33 @@ function Form({ target }: { target: InvTarget }) {
   const [hideO, setHideDisc] = useState<boolean | null>(null);
   const hideDisc = hideO ?? cfg.invoice_hide_discount;
   const [apptId, setApptId] = useState<string | null>(null);
+  const [keep, setKeep] = useState(true);
+  const [saved, setSaved] = useState<VisitInvoice | null>(null);
+  const [invoiceId] = useState(() => crypto.randomUUID());
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const validPhone = /^03\d{9}$/.test(ph);
   const qc = useQueryClient();
   const appts = useQuery({
-    queryKey: ["inv-appts", targetPhone],
-    enabled: !!targetPhone,
+    queryKey: ["inv-appts", ph],
+    enabled: keep && !saved && validPhone,
     queryFn: async () => {
-      const { data: pt } = await supabase.from("patients").select("id,gender").eq("phone", targetPhone).maybeSingle();
+      const { data: pt, error: patientError } = await supabase.from("patients").select("id,gender").eq("phone", ph).maybeSingle();
+      if (patientError) throw patientError;
       if (!pt) return null;
-      const { data } = await supabase.from("appointment_balance").select("id,appt_date,service_id,total_amount,paid_total,status")
-        .eq("patient_id", pt.id).in("status", ["booked", "completed", "on_hold"]).order("appt_date", { ascending: false });
-      return { gender: pt.gender, appointments: data ?? [] };
+      const { data, error } = await supabase.from("appointment_balance").select("*")
+        .eq("patient_id", pt.id).filter("status", "in", "(booked,completed,on_hold)")
+        .order("appt_date", { ascending: false });
+      if (error) throw error;
+      return { gender: pt.gender, appointments: data };
     },
   });
   const list = appts.data?.appointments ?? [];
-  const knownGender = appts.data === undefined ? target.gender : appts.data?.gender;
-  const gender = genderChoice ?? (ph === targetPhone ? knownGender : null) ?? "";
-  const defId = (list.find((a) => a.appt_date === todayPK() && a.total_amount === 0) ?? list.find((a) => a.total_amount === 0))?.id ?? "";
-  const sel = apptId ?? defId;
-  const linked = list.find((a) => a.id === sel);
-  const [busy, setBusy] = useState(false);
-  const [keep, setKeep] = useState(true);
-  const [saved, setSaved] = useState(false);
+  const knownGender = appts.data === undefined && ph === targetPhone ? target.gender : appts.data?.gender;
+  const gender = genderChoice ?? knownGender ?? "";
+  const defId = list.find((a) => a.appt_date === date && a.start_slot !== null && a.total_amount === 0 && !("has_invoice" in a && a.has_invoice === true))?.id ?? "";
+  const linked = keep ? list.find((a) => a.id === (apptId ?? defId)) : undefined;
+  const linkedInvoice = linked && "has_invoice" in linked && linked.has_invoice === true;
 
   const set = (i: number, k: keyof Row, v: string) =>
     setRows((r) => r.map((x, j) => {
@@ -76,76 +82,97 @@ function Form({ target }: { target: InvTarget }) {
       return n;
     }));
 
-  const lines = rows.filter((r) => r.name.trim() && num(r.price) > 0);
-  const subtotal = lines.reduce((t, r) => t + num(r.price) * (num(r.qty) || 1), 0);
+  const items = rows.filter((r) => r.name.trim() && num(r.price) > 0)
+    .map((r) => ({ name: r.name.trim(), qty: num(r.qty) || 1, price: num(r.price) }));
+  const subtotal = items.reduce((t, r) => t + r.price * r.qty, 0);
   const discount = Math.min(pct ? Math.round((subtotal * num(disc)) / 100) : num(disc), subtotal);
   const total = subtotal - discount;
-  const paid = Math.min(num(received), total);
+  const paid = num(received);
   const prevPaid = linked?.paid_total ?? 0;
-  const balance = total - paid - prevPaid;
+  const balance = Math.max(total - paid - prevPaid, 0);
+  const paymentError = total < prevPaid ? "Total cannot be less than the amount already paid."
+    : paid > total - prevPaid ? "Received cannot exceed the remaining amount due." : "";
 
   async function run(print: boolean) {
-    setBusy(true);
+    if (running.current) return;
+    let preview: Window | null = null;
     try {
-      if (!name.trim()) throw new Error("Enter patient name");
-      if (!lines.length) throw new Error("Add at least one procedure with price");
-      if (sel) {
-        const { error } = await supabase.rpc("set_appointment_billing", { p_appointment_id: sel, p_price: subtotal, p_discount: discount, p_advance: paid, ...(paid > 0 ? { p_method: method } : {}) });
-        if (error) throw error;
-        qc.invalidateQueries();
-      }
-      if (!sel && keep && !saved) {
-        if (!/^03\d{9}$/.test(ph)) throw new Error("Valid phone daalein, ya 'Don't save' chunein");
-        if (paid < total) throw new Error("Save karne ke liye poori payment (Received) likhein");
-        const { error } = await (supabase as any).rpc("save_walkin_invoice", { p_phone: ph, p_name: name.trim(), p_date: date, p_items: lines.map((r) => ({ name: r.name.trim(), qty: num(r.qty) || 1, price: num(r.price) })), p_total: total, p_discount: discount, p_paid: paid, p_method: method });
-        if (error) throw error;
-        setSaved(true);
-        if (gender) {
-          const { error } = await supabase.from("patients").update({ gender }).eq("phone", ph).select("id").single();
-          if (error) toast.error(`Invoice saved, but gender could not be updated: ${error.message}`);
+      if (!saved && !linkedInvoice) {
+        if (!name.trim()) throw new Error("Enter patient name");
+        if (!date) throw new Error("Enter an invoice date");
+        if (!items.length) throw new Error("Add at least one procedure with price");
+        if (paymentError) throw new Error(paymentError);
+        if (![subtotal, discount, paid].every((amount) => Number.isInteger(amount) && amount <= 2_147_483_647)) {
+          throw new Error("Enter valid whole-rupee billing amounts.");
         }
-        qc.invalidateQueries();
+        if (keep && !validPhone) throw new Error("Valid phone daalein, ya 'Don't save' chunein");
+        if (keep && appts.isError) throw new Error("Could not look up the patient's visits. Retry or choose 'Don't save'.");
       }
-      const number = `EVG-${date.replaceAll("-", "")}-${Date.now().toString().slice(-4)}`;
-      const blob = await buildInvoicePdf({
-        number, date: fmtDate(date, { day: "numeric", month: "long", year: "numeric" }), time: t12,
-        patient: { name: name.trim(), phone: phone.trim(), gender }, extraDiscount: discount, hideDiscount: hideDisc,
-        lines: lines.map((r) => {
-          const q = num(r.qty) || 1, a = num(r.price) * q;
-          return { service: q > 1 ? `${r.name.trim()} x ${q}` : r.name.trim(), when: fmtDate(date, { day: "numeric", month: "short" }) + (t12 ? `, ${t12}` : ""), price: a, discount: 0, amount: a };
-        }),
-        payments: paid > 0 ? [{ date: fmtDate(date, { day: "numeric", month: "short", year: "numeric" }), method: METHODS.find((m) => m.v === method)!.l, amount: paid }] : [],
-      });
-      if (print) window.open(URL.createObjectURL(blob), "_blank");
-      else downloadBlob(blob, `Invoice-${number}-${name.trim().replace(/\s+/g, "-")}.pdf`);
-    } catch (e) { toast.error((e as Error).message); }
-    setBusy(false);
+      if (print) {
+        preview = window.open("", "_blank");
+        if (!preview) throw new Error("Allow pop-ups to print the invoice, or download the PDF.");
+        preview.opener = null;
+      }
+      running.current = true;
+      setBusy(true);
+      const draft = { id: invoiceId, inv_date: date, inv_time: time || null, items, discount };
+      const patient = { name: name.trim(), phone: phone.trim(), gender };
+      let invoice = saved;
+      if (!invoice && linkedInvoice) {
+        invoice = await findVisitInvoice(linked.id!);
+        if (!invoice) throw new Error("Could not load the saved invoice.");
+        setSaved(invoice);
+      } else if (keep && !invoice) {
+        invoice = await saveVisitInvoice(draft, { ...patient, phone: ph }, linked?.id ?? null, paid, method);
+        setSaved(invoice);
+        void qc.invalidateQueries();
+      }
+      const { blob, filename } = invoice ? await makeSavedVisitInvoicePdf(invoice, hideDisc)
+        : await makeVisitInvoicePdf(draft, patient, paid > 0 ? [invoicePayment(date, method, paid)] : [], hideDisc);
+      if (preview && !preview.closed) {
+        const url = URL.createObjectURL(blob);
+        preview.location.replace(url);
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      } else {
+        downloadBlob(blob, filename);
+      }
+    } catch (e) {
+      preview?.close();
+      toast.error((e as Error).message || "Could not create the invoice");
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
   }
 
   return (
     <div className="space-y-4">
+      {saved ? <p className="text-sm text-muted-foreground">Invoice saved. Download or print the latest payment balance.</p> : (
+      <fieldset disabled={busy} className="space-y-4">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
         <Input className="sm:col-span-2" placeholder="Name *" value={name} onChange={(e) => setName(e.target.value)} />
         <Input className="sm:col-span-2" placeholder="Phone" value={phone} onChange={(e) => {
-          if (normPhone(e.target.value) !== ph) setGenderChoice(null);
+          if (normPhone(e.target.value) !== ph) {
+            setGenderChoice(null);
+            setApptId(null);
+          }
           setPhone(e.target.value);
         }} />
         <PatientGenderSelect className="col-span-2 min-w-0" emptyLabel="Gender (optional)" value={gender} onChange={(e) => setGenderChoice(e.target.value)} />
         <Input className="sm:col-span-3" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         <Input className="sm:col-span-3" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
       </div>
-      {!sel && (
-        <select className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={keep ? "save" : "no"} disabled={saved} onChange={(e) => setKeep(e.target.value === "save")}>
-          <option value="save">Save in patient list and dashboard (needs phone + full payment)</option>
+        <select aria-label="Save invoice" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={keep ? "save" : "no"} onChange={(e) => setKeep(e.target.value === "save")}>
+          <option value="save">Save in patient list and dashboard (needs phone)</option>
           <option value="no">Don't save (PDF only)</option>
         </select>
-      )}
-      {list.length > 0 && (
-        <select className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={sel} onChange={(e) => setApptId(e.target.value)}>
-          <option value="">Not linked (PDF only, pending won't update)</option>
-          {list.map((a) => <option key={a.id!} value={a.id!}>{fmtDate(a.appt_date!, { day: "numeric", month: "short" })} · {services.find((x) => x.id === a.service_id)?.name}{a.total_amount ? ` · ${money(a.total_amount)}` : " · price not set"}</option>)}
+      {keep && list.length > 0 && (
+        <select aria-label="Link to visit" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={linked?.id ?? ""} onChange={(e) => setApptId(e.target.value)}>
+          <option value="">Create a new visit</option>
+          {list.map((a) => <option key={a.id!} value={a.id!}>{fmtDate(a.appt_date!, { day: "numeric", month: "short" })} · {services.find((x) => x.id === a.service_id)?.name ?? (a.start_slot === null ? "Walk-in" : "Visit")}{"has_invoice" in a && a.has_invoice === true ? " · Invoice saved" : a.total_amount ? ` · ${money(a.total_amount)}` : " · price not set"}</option>)}
         </select>
       )}
+      {linkedInvoice ? <p className="text-sm text-muted-foreground">This visit already has a saved invoice.</p> : <>
       <div className="space-y-2">
         <datalist id="svc">{services.map((s) => <option key={s.id} value={s.name} />)}</datalist>
         {rows.map((r, i) => (
@@ -174,9 +201,14 @@ function Form({ target }: { target: InvTarget }) {
         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{money(subtotal)}</span></div>
         {discount > 0 && <div className="flex justify-between"><span className="text-muted-foreground">Discount</span><span>- {money(discount)}</span></div>}
         <div className="flex justify-between font-semibold"><span>Total</span><span>{money(total)}</span></div>
+        {prevPaid > 0 && <div className="flex justify-between"><span className="text-muted-foreground">Previously paid</span><span>{money(prevPaid)}</span></div>}
         <div className="flex justify-between"><span className="text-muted-foreground">Balance</span><span>{money(balance)}</span></div>
+        {paymentError && <p className="text-xs text-[#b4443a]">{paymentError}</p>}
         <p className="pt-1 text-center text-xs font-semibold text-[#b4443a]">Payments can't be refunded in any case.</p>
       </div>
+      </>}
+      </fieldset>
+      )}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={hideDisc} onChange={(e) => setHideDisc(e.target.checked)} />Hide discount on invoice</label>
       <div className="flex gap-2">
         <Button className="flex-1" disabled={busy || appts.isLoading} onClick={() => run(false)}>Download PDF</Button>

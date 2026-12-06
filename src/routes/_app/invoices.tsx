@@ -7,8 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MakeInvoice, type InvTarget } from "@/components/make-invoice";
 import { toast } from "sonner";
-import { METHODS, fetchByIds, useDayAppts } from "@/lib/shared";
+import { fetchByIds, useDayAppts } from "@/lib/shared";
 import { buildInvoicePdf, downloadBlob } from "@/lib/invoice";
+import { fetchVisitInvoices, invoicePayment, makeSavedVisitInvoicePdf, type VisitInvoice } from "@/lib/visit-invoices";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { fmtDate, initials, money, todayPK } from "@/lib/format";
 
@@ -42,7 +43,7 @@ function Invoices() {
       const blob = await buildInvoicePdf({
         number: `EVG-${w.inv_date.replaceAll("-", "")}-${w.id.slice(0, 4).toUpperCase()}`, date: d, patient: { name: w.name, phone: w.phone, gender: w.gender }, extraDiscount: w.discount, hideDiscount: hide,
         lines: w.items.map((i) => ({ service: i.qty > 1 ? `${i.name} x ${i.qty}` : i.name, when: fmtDate(w.inv_date, { day: "numeric", month: "short" }), price: i.price * i.qty, discount: 0, amount: i.price * i.qty })),
-        payments: [{ date: fmtDate(w.inv_date, { day: "numeric", month: "short", year: "numeric" }), method: METHODS.find((m) => m.v === w.method)?.l ?? w.method, amount: w.paid }],
+        payments: w.paid > 0 ? [invoicePayment(w.inv_date, w.method, w.paid)] : [],
       });
       downloadBlob(blob, `Invoice-${w.name.replace(/\s+/g, "-")}.pdf`);
     } catch (e) { toast.error((e as Error).message); }
@@ -54,27 +55,20 @@ function Invoices() {
   });
   const list = term.length >= 2 ? found.data ?? [] : [];
   const todays = [...new Map(today.map((r) => [r.phone, { id: r.id!, name: r.patient!, phone: r.phone! }])).values()];
-  const cfg = useAppSettings().data ?? DEFAULTS;
   const saved = useQuery({
-    queryKey: ["walkin-list"],
+    queryKey: ["visit-invoices"],
     queryFn: async () => {
-      const { data } = await (supabase as any).from("walkin_invoices").select("id,patient_id,inv_date,items,total,discount,paid,method").order("created_at", { ascending: false }).limit(30);
-      const rows = (data ?? []) as { id: string; patient_id: string; inv_date: string; items: { name: string; qty: number; price: number }[]; total: number; discount: number; paid: number; method: string }[];
-      const ids = [...new Set(rows.map((r) => r.patient_id))];
-      const { data: pts } = ids.length ? await supabase.from("patients").select("id,name,phone,gender").in("id", ids) : { data: [] };
-      return rows.map((r) => ({ ...r, p: (pts ?? []).find((x) => x.id === r.patient_id) }));
+      const rows = await fetchVisitInvoices();
+      const patients = await fetchByIds([...new Set(rows.map((r) => r.patient_id))], (ids) =>
+        supabase.from("patients").select("id,name").in("id", ids),
+      );
+      return rows.map((r) => ({ ...r, name: patients.find((p) => p.id === r.patient_id)?.name ?? "—" }));
     },
   });
-  async function again(r: NonNullable<typeof saved.data>[number]) {
+  async function again(r: VisitInvoice) {
     try {
-      const w = fmtDate(r.inv_date, { day: "numeric", month: "short" });
-      const blob = await buildInvoicePdf({
-        number: `EVG-${r.inv_date.replaceAll("-", "")}-${r.id.slice(0, 4)}`, date: fmtDate(r.inv_date, { day: "numeric", month: "long", year: "numeric" }),
-        patient: { name: r.p?.name ?? "", phone: r.p?.phone ?? "", gender: r.p?.gender ?? null }, extraDiscount: r.discount, hideDiscount: cfg.invoice_hide_discount,
-        lines: r.items.map((i) => ({ service: i.qty > 1 ? `${i.name} x ${i.qty}` : i.name, when: w, price: i.price * i.qty, discount: 0, amount: i.price * i.qty })),
-        payments: [{ date: fmtDate(r.inv_date, { day: "numeric", month: "short", year: "numeric" }), method: METHODS.find((m) => m.v === r.method)?.l ?? r.method, amount: r.paid }],
-      });
-      downloadBlob(blob, `Invoice-${r.p?.name ?? "walk-in"}-${r.inv_date}.pdf`);
+      const { blob, filename } = await makeSavedVisitInvoicePdf(r, hide);
+      downloadBlob(blob, filename);
     } catch (e) { toast.error((e as Error).message); }
   }
   const row = ({ id, ...p }: InvTarget & { id: string }) => (
@@ -118,12 +112,12 @@ function Invoices() {
       )}
       {!!saved.data?.length && term.length < 2 && (
         <>
-          <div className="mb-2 mt-6 text-xs font-semibold uppercase text-muted-foreground">Saved walk-in invoices</div>
+          <div className="mb-2 mt-6 text-xs font-semibold uppercase text-muted-foreground">Saved visit invoices</div>
           <div className="overflow-hidden rounded-2xl border bg-card">
             {saved.data.map((r) => (
               <div key={r.id} className="flex items-center gap-3 border-b px-4 py-3 text-sm last:border-b-0">
                 <div className="w-16 text-muted-foreground">{fmtDate(r.inv_date, { day: "numeric", month: "short" })}</div>
-                <div className="min-w-0 flex-1"><div className="truncate font-semibold">{r.p?.name ?? "—"}</div><div className="truncate text-xs text-muted-foreground">{r.items.map((i) => i.name).join(", ")}</div></div>
+                <div className="min-w-0 flex-1"><div className="truncate font-semibold">{r.name}</div><div className="truncate text-xs text-muted-foreground">{r.items.map((i) => i.name).join(", ")}</div></div>
                 <b>{money(r.total)}</b>
                 <Button size="sm" variant="outline" onClick={() => again(r)}>Download</Button>
               </div>

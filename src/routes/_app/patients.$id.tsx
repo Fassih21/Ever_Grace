@@ -16,6 +16,9 @@ import { ReceivePayment, type PayTarget } from "@/components/receive-payment";
 import { InvoiceDialog, type InvoiceTarget } from "@/components/invoice-dialog";
 import { useMe } from "@/lib/auth";
 import { chip, useServices, useSvcLabel } from "@/lib/shared";
+import { DEFAULTS, useAppSettings } from "@/lib/settings";
+import { downloadBlob } from "@/lib/invoice";
+import { findVisitInvoice, makeSavedVisitInvoicePdf } from "@/lib/visit-invoices";
 import { fmtDate, money } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -37,11 +40,13 @@ function Detail() {
   const owner = useMe().data?.role === "owner";
   const [pay, setPay] = useState<PayTarget | null>(null);
   const [inv, setInv] = useState<InvoiceTarget | null>(null);
+  const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [voidId, setVoidId] = useState<string | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [np, setNp] = useState({ service: "", sessions: "", price: "" });
   const services = useServices().data ?? [];
   const label = useSvcLabel();
+  const hideDiscount = (useAppSettings().data ?? DEFAULTS).invoice_hide_discount;
 
   const q = useQuery({
     queryKey: ["patient-detail", id],
@@ -55,6 +60,23 @@ function Detail() {
   });
 
   const refresh = () => qc.invalidateQueries();
+
+  const openInvoice = async (appointmentId: string, date: string) => {
+    setInvoiceLoading(true);
+    try {
+      const invoice = await findVisitInvoice(appointmentId);
+      if (invoice) {
+        const { blob, filename } = await makeSavedVisitInvoicePdf(invoice, hideDiscount);
+        downloadBlob(blob, filename);
+      } else {
+        setInv({ patientId: id, date });
+      }
+    } catch (error) {
+      toast.error((error as Error).message || "Could not load the invoice");
+    } finally {
+      setInvoiceLoading(false);
+    }
+  };
 
   const saveGender = useMutation({
     mutationFn: async (gender: string | null) => {
@@ -97,7 +119,8 @@ function Detail() {
   if (q.isLoading) return <Skeleton className="h-40" />;
   const p = q.data?.p;
   if (!p) return <p className="text-sm text-muted-foreground">Patient not found.</p>;
-  const live = q.data!.v.filter((a) => a.status === "booked" || a.status === "completed");
+  const live = q.data!.v.filter((a) => a.status === "booked" || a.status === "completed" ||
+    (String(a.status) === "on_hold" && "has_invoice" in a && a.has_invoice === true));
   const billed = live.reduce((t, a) => t + a.total_amount!, 0);
   const paid = live.reduce((t, a) => t + (a.paid_total ?? 0), 0);
   const svcName = (sid: string | null) => services.find((s) => s.id === sid)?.name ?? "Service";
@@ -129,20 +152,24 @@ function Detail() {
 
       <h2 className="mb-2 text-lg font-semibold">Visits</h2>
       <div className="mb-6 overflow-hidden rounded-2xl border bg-card">
-        {q.data!.v.map((a) => (
+        {q.data!.v.map((a) => {
+          const invoiced = "has_invoice" in a && a.has_invoice === true;
+          const active = live.includes(a);
+          return (
           <div key={a.id!} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3.5 last:border-b-0">
             <div className="w-28 text-sm font-semibold">{fmtDate(a.appt_date!, { day: "numeric", month: "short", year: "numeric" })}</div>
-            <div className="min-w-0 flex-1 text-sm">{label(a.id, a.service_id)}{a.slots_count! > 1 ? ` · ${a.slots_count} slots` : ""}{a.plan_id ? " · plan" : ""}</div>
+            <div className="min-w-0 flex-1 text-sm">{label(a.id, a.service_id) || (a.start_slot === null ? "Walk-in" : "Service")}{a.slots_count! > 1 ? ` · ${a.slots_count} slots` : ""}{a.plan_id ? " · plan" : ""}</div>
             <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize", st[a.status!])}>{a.status!.replace("_", " ")}</span>
-            <div className="w-28 text-right text-sm">{a.total_amount! > 0 ? <><b>{money(a.paid_total ?? 0)}</b><div className="text-xs text-muted-foreground">of {money(a.total_amount!)}</div></> : <div className="text-xs text-muted-foreground">Price not set</div>}{(a.discount_amount ?? 0) > 0 && <div className="text-xs text-[#2f7d6b]">Discount {money(a.discount_amount!)}</div>}</div>
-            {a.status === "completed" && <Button size="sm" variant="outline" onClick={() => setInv({ patientId: id, date: a.appt_date! })}>Invoice</Button>}
-            {(a.status === "booked" || a.status === "completed") && a.total_amount === 0 ? (
+            <div className="w-28 text-right text-sm">{invoiced || a.total_amount! > 0 ? <><b>{money(a.paid_total ?? 0)}</b><div className="text-xs text-muted-foreground">of {money(a.total_amount!)}</div></> : <div className="text-xs text-muted-foreground">Price not set</div>}{(a.discount_amount ?? 0) > 0 && <div className="text-xs text-[#2f7d6b]">Discount {money(a.discount_amount!)}</div>}</div>
+            {(invoiced || a.status === "completed") && <Button size="sm" variant="outline" disabled={invoiceLoading} onClick={() => void openInvoice(a.id!, a.appt_date!)}>Invoice</Button>}
+            {active && !invoiced && a.total_amount === 0 ? (
               <Button size="sm" variant="outline" asChild><Link to="/appointments/$id" params={{ id: a.id! }}>Set price</Link></Button>
-            ) : (a.status === "booked" || a.status === "completed") && (a.balance ?? 0) > 0 ? (
+            ) : active && (a.balance ?? 0) > 0 ? (
               <Button size="sm" variant="outline" onClick={() => setPay({ id: a.id!, balance: a.balance!, who: p.name })}>Receive {money(a.balance!)}</Button>
             ) : <div className="w-[110px]" />}
           </div>
-        ))}
+          );
+        })}
         {!q.data!.v.length && <p className="p-8 text-center text-sm text-muted-foreground">No visits yet.</p>}
       </div>
 
@@ -189,7 +216,7 @@ function Detail() {
             <div key={x.id} className={cn("flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3 text-sm last:border-b-0", x.voided && "opacity-60")}>
               <div className="w-28 font-medium">{fmtDate(x.paid_at.slice(0, 10), { day: "numeric", month: "short", year: "numeric" })}</div>
               <div className="min-w-0 flex-1 text-muted-foreground">
-                {a ? svcName(a.service_id) : "Visit"} · <span className="capitalize">{x.method.replace("_", " ")}</span>
+                {a ? a.start_slot === null && a.service_id === null ? "Walk-in" : svcName(a.service_id) : "Visit"} · <span className="capitalize">{x.method.replace("_", " ")}</span>
                 {x.voided && <div className="text-xs text-[#b4443a]">Voided: {x.void_reason}</div>}
               </div>
               <div className={cn("w-24 text-right font-semibold", x.voided && "line-through")}>{money(x.amount)}</div>

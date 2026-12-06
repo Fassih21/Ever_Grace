@@ -30,7 +30,7 @@ function Inner({ target }: { target: InvoiceTarget }) {
     queryFn: async () => {
       const [p, a, sv, sl] = await Promise.all([
         supabase.from("patients").select("name,phone,gender").eq("id", patientId).maybeSingle(),
-        supabase.from("appointment_balance").select("*").eq("patient_id", patientId).eq("appt_date", date).eq("status", "completed").order("start_slot"),
+        supabase.from("appointment_balance").select("*").eq("patient_id", patientId).eq("appt_date", date).eq("status", "completed").not("start_slot", "is", null).order("start_slot"),
         supabase.from("services").select("id,name"),
         supabase.from("slots").select("sort_order,start_time,end_time"),
       ]);
