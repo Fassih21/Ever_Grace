@@ -42,7 +42,8 @@ export function useDayAppts(date: string) {
     queryKey: ["appts", date],
     queryFn: async () => {
       const { data: rows } = await supabase
-        .from("appointment_balance").select("*").eq("appt_date", date).in("status", [...ACTIVE, "on_hold"]);
+        .from("appointment_balance").select("*").eq("appt_date", date)
+        .filter("status", "in", "(booked,completed,on_hold)").not("start_slot", "is", null);
       const ids = [...new Set((rows ?? []).map((r) => r.patient_id!))];
       const { data: pts } = ids.length ? await supabase.from("patients").select("id,name,phone").in("id", ids) : { data: [] };
       const m = new Map((pts ?? []).map((p) => [p.id, p]));
@@ -84,16 +85,20 @@ export async function pageAll<T>(mk: (from: number, to: number) => PromiseLike<{
 }
 
 export function fetchPendingAppointments() {
-  return pageAll((f, t) =>
-    supabase
+  return pageAll(async (f, t) => {
+    const query = () => supabase
       .from("appointment_balance")
       .select("id,patient_id,appt_date,balance,paid_total,status")
       .gt("balance", 0)
-      .or("paid_total.gt.0,status.eq.completed")
       .order("appt_date")
       .order("id")
-      .range(f, t),
-  );
+      .range(f, t);
+    const legacyFilter = "paid_total.gt.0,status.eq.completed";
+    const result = await query().or(`${legacyFilter},and(has_invoice.eq.true,status.in.(booked,on_hold))`);
+    const response = result.error?.code === "42703" ? await query().or(legacyFilter) : result;
+    if (response.error) throw response.error;
+    return response;
+  });
 }
 
 // extra services per appointment (first service stays in appointments.service_id)

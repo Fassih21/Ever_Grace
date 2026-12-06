@@ -121,7 +121,8 @@ export async function buildInvoicePdf(d: InvoiceData): Promise<Blob> {
   };
   if (!hide) { row("Total Amount", rs(subtotal)); if (discount > 0) row("Discount", `- ${rs(discount)}`, false, JADE); }
   row("Payable Amount", rs(total), true);
-  if (!received) { row("Paid", rs(paid)); row("Balance due", rs(balance), true, RED); }
+  row("Paid", rs(paid));
+  row("Pending", rs(balance), true, balance > 0 ? RED : INK);
 
   // ---- Received tick + method (left side)
   stroke(INK); doc.setLineWidth(0.3); doc.rect(M, top - 4, 5, 5);
