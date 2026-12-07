@@ -1,15 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { FileText, Plus, Search } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { EditVisitInvoice, type EditInvoiceTarget } from "@/components/edit-visit-invoice";
 import { MakeInvoice, type InvTarget } from "@/components/make-invoice";
 import { toast } from "sonner";
 import { fetchByIds, useDayAppts } from "@/lib/shared";
 import { buildInvoicePdf, downloadBlob } from "@/lib/invoice";
-import { fetchVisitInvoices, invoicePayment, makeSavedVisitInvoicePdf, type VisitInvoice } from "@/lib/visit-invoices";
+import { fetchVisitInvoices, invoiceItemLine, invoicePayment, makeSavedVisitInvoicePdf, visitInvoicePatient, VISIT_INVOICES_PAGE_SIZE, type InvoiceItem, type VisitInvoice } from "@/lib/visit-invoices";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { fmtDate, initials, money, todayPK } from "@/lib/format";
 
@@ -20,11 +21,12 @@ export const Route = createFileRoute("/_app/invoices")({
 
 function Invoices() {
   const [inv, setInv] = useState<InvTarget | null>(null);
+  const [editing, setEditing] = useState<EditInvoiceTarget | null>(null);
   const [find, setFind] = useState("");
   const term = find.trim().replace(/[%,()]/g, "");
   const today = useDayAppts(todayPK()).data ?? [];
   const hide = (useAppSettings().data ?? DEFAULTS).invoice_hide_discount;
-  type W = { id: string; inv_date: string; total: number; discount: number; paid: number; method: string; items: { name: string; qty: number; price: number }[]; name: string; phone: string; gender: string | null };
+  type W = { id: string; inv_date: string; total: number; discount: number; paid: number; method: string; items: InvoiceItem[]; name: string; phone: string; gender: string | null };
   const walk = useQuery({
     queryKey: ["walkin-all"],
     queryFn: async (): Promise<W[]> => {
@@ -42,7 +44,7 @@ function Invoices() {
       const d = fmtDate(w.inv_date, { day: "numeric", month: "long", year: "numeric" });
       const blob = await buildInvoicePdf({
         number: `EVG-${w.inv_date.replaceAll("-", "")}-${w.id.slice(0, 4).toUpperCase()}`, date: d, patient: { name: w.name, phone: w.phone, gender: w.gender }, extraDiscount: w.discount, hideDiscount: hide,
-        lines: w.items.map((i) => ({ service: i.qty > 1 ? `${i.name} x ${i.qty}` : i.name, when: fmtDate(w.inv_date, { day: "numeric", month: "short" }), price: i.price * i.qty, discount: 0, amount: i.price * i.qty })),
+        lines: w.items.map(invoiceItemLine),
         payments: w.paid > 0 ? [invoicePayment(w.inv_date, w.method, w.paid)] : [],
       });
       downloadBlob(blob, `Invoice-${w.name.replace(/\s+/g, "-")}.pdf`);
@@ -55,16 +57,22 @@ function Invoices() {
   });
   const list = term.length >= 2 ? found.data ?? [] : [];
   const todays = [...new Map(today.map((r) => [r.phone, { id: r.id!, name: r.patient!, phone: r.phone! }])).values()];
-  const saved = useQuery({
+  const saved = useInfiniteQuery({
     queryKey: ["visit-invoices"],
-    queryFn: async () => {
-      const rows = await fetchVisitInvoices();
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      const rows = await fetchVisitInvoices(pageParam);
       const patients = await fetchByIds([...new Set(rows.map((r) => r.patient_id))], (ids) =>
-        supabase.from("patients").select("id,name").in("id", ids),
+        supabase.from("patients").select("id,name,phone,gender").in("id", ids),
       );
-      return rows.map((r) => ({ ...r, name: patients.find((p) => p.id === r.patient_id)?.name ?? "—" }));
+      return rows.map((invoice) => ({
+        invoice,
+        patient: visitInvoicePatient(invoice, patients.find((p) => p.id === invoice.patient_id) ?? { name: "", phone: "" }),
+      }));
     },
+    getNextPageParam: (last, pages) => last.length === VISIT_INVOICES_PAGE_SIZE ? pages.length * VISIT_INVOICES_PAGE_SIZE : undefined,
   });
+  const savedRows = saved.data?.pages.flat() ?? [];
   async function again(r: VisitInvoice) {
     try {
       const { blob, filename } = await makeSavedVisitInvoicePdf(r, hide);
@@ -110,22 +118,27 @@ function Invoices() {
           </div>
         </>
       )}
-      {!!saved.data?.length && term.length < 2 && (
+      {!!savedRows.length && term.length < 2 && (
         <>
           <div className="mb-2 mt-6 text-xs font-semibold uppercase text-muted-foreground">Saved visit invoices</div>
           <div className="overflow-hidden rounded-2xl border bg-card">
-            {saved.data.map((r) => (
-              <div key={r.id} className="flex items-center gap-3 border-b px-4 py-3 text-sm last:border-b-0">
+            {savedRows.map(({ invoice: r, patient }) => (
+              <div key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-3 text-sm last:border-b-0">
                 <div className="w-16 text-muted-foreground">{fmtDate(r.inv_date, { day: "numeric", month: "short" })}</div>
-                <div className="min-w-0 flex-1"><div className="truncate font-semibold">{r.name}</div><div className="truncate text-xs text-muted-foreground">{r.items.map((i) => i.name).join(", ")}</div></div>
+                <div className="min-w-20 flex-1"><div className="truncate font-semibold">{patient.name || "—"}</div><div className="truncate text-xs text-muted-foreground">{r.items.map((i) => i.name).join(", ")}</div></div>
                 <b>{money(r.total)}</b>
-                <Button size="sm" variant="outline" onClick={() => again(r)}>Download</Button>
+                <div className="ml-auto flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setEditing({ invoice: r, patient })}>Edit</Button>
+                  <Button size="sm" variant="outline" onClick={() => again(r)}>Download</Button>
+                </div>
               </div>
             ))}
           </div>
+          {saved.hasNextPage && <Button className="mt-2" size="sm" variant="outline" disabled={saved.isFetching} onClick={() => void saved.fetchNextPage()}>Load older invoices</Button>}
         </>
       )}
       <MakeInvoice target={inv} onClose={() => setInv(null)} />
+      <EditVisitInvoice target={editing} onClose={() => setEditing(null)} />
     </div>
   );
 }

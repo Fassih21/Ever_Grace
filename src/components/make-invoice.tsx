@@ -2,10 +2,10 @@ import { useRef, useState } from "react";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { blankInvoiceItem, InvoiceDescriptionField, InvoiceItemsFields, isWholeRupeeAmount, readInvoiceItems } from "@/components/invoice-fields";
 import { PatientGenderSelect } from "@/components/patient-gender-select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { METHODS, useServices, type Method } from "@/lib/shared";
@@ -14,8 +14,6 @@ import { fmtDate, money, normPhone, todayPK } from "@/lib/format";
 import { findVisitInvoice, invoicePayment, makeSavedVisitInvoicePdf, makeVisitInvoicePdf, saveVisitInvoice, type VisitInvoice } from "@/lib/visit-invoices";
 
 export type InvTarget = { name: string; phone: string; gender?: string | null };
-type Row = { name: string; price: string; qty: string };
-const blank = (): Row => ({ name: "", price: "", qty: "1" });
 const num = (v: string) => Math.max(Number(v) || 0, 0);
 
 export function MakeInvoice({ target, onClose }: { target: InvTarget | null; onClose: () => void }) {
@@ -37,7 +35,8 @@ function Form({ target }: { target: InvTarget }) {
   const ph = normPhone(phone), targetPhone = normPhone(target.phone);
   const [date, setDate] = useState(todayPK());
   const [time, setTime] = useState(() => new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit" }));
-  const [rows, setRows] = useState<Row[]>([blank()]);
+  const [rows, setRows] = useState([blankInvoiceItem()]);
+  const [description, setDescription] = useState("");
   const [disc, setDisc] = useState("");
   const [pct, setPct] = useState(false);
   const [received, setReceived] = useState("");
@@ -74,17 +73,7 @@ function Form({ target }: { target: InvTarget }) {
   const linked = keep ? list.find((a) => a.id === (apptId ?? defId)) : undefined;
   const linkedInvoice = linked && "has_invoice" in linked && linked.has_invoice === true;
 
-  const set = (i: number, k: keyof Row, v: string) =>
-    setRows((r) => r.map((x, j) => {
-      if (j !== i) return x;
-      const n = { ...x, [k]: v };
-      if (k === "name") { const s = services.find((s) => s.name === v); if (s && !x.price) n.price = String(s.default_price); }
-      return n;
-    }));
-
-  const items = rows.filter((r) => r.name.trim() && num(r.price) > 0)
-    .map((r) => ({ name: r.name.trim(), qty: num(r.qty) || 1, price: num(r.price) }));
-  const subtotal = items.reduce((t, r) => t + r.price * r.qty, 0);
+  const { items, subtotal, error: itemError } = readInvoiceItems(rows);
   const discount = Math.min(pct ? Math.round((subtotal * num(disc)) / 100) : num(disc), subtotal);
   const total = subtotal - discount;
   const paid = num(received);
@@ -100,9 +89,9 @@ function Form({ target }: { target: InvTarget }) {
       if (!saved && !linkedInvoice) {
         if (!name.trim()) throw new Error("Enter patient name");
         if (!date) throw new Error("Enter an invoice date");
-        if (!items.length) throw new Error("Add at least one procedure with price");
+        if (itemError) throw new Error(itemError);
         if (paymentError) throw new Error(paymentError);
-        if (![subtotal, discount, paid].every((amount) => Number.isInteger(amount) && amount <= 2_147_483_647)) {
+        if (![discount, paid].every(isWholeRupeeAmount)) {
           throw new Error("Enter valid whole-rupee billing amounts.");
         }
         if (keep && !validPhone) throw new Error("Valid phone daalein, ya 'Don't save' chunein");
@@ -115,7 +104,7 @@ function Form({ target }: { target: InvTarget }) {
       }
       running.current = true;
       setBusy(true);
-      const draft = { id: invoiceId, inv_date: date, inv_time: time || null, items, discount };
+      const draft = { id: invoiceId, inv_date: date, inv_time: time || null, items, discount, description };
       const patient = { name: name.trim(), phone: phone.trim(), gender };
       let invoice = saved;
       if (!invoice && linkedInvoice) {
@@ -173,18 +162,8 @@ function Form({ target }: { target: InvTarget }) {
         </select>
       )}
       {linkedInvoice ? <p className="text-sm text-muted-foreground">This visit already has a saved invoice.</p> : <>
-      <div className="space-y-2">
-        <datalist id="svc">{services.map((s) => <option key={s.id} value={s.name} />)}</datalist>
-        {rows.map((r, i) => (
-          <div key={i} className="flex gap-2">
-            <Input list="svc" className="min-w-0 flex-1" placeholder="Procedure" value={r.name} onChange={(e) => set(i, "name", e.target.value)} />
-            <Input className="w-20" inputMode="numeric" placeholder="Price" value={r.price} onChange={(e) => set(i, "price", e.target.value)} />
-            <Input className="w-12" inputMode="numeric" placeholder="Qty" value={r.qty} onChange={(e) => set(i, "qty", e.target.value)} />
-            <Button variant="ghost" size="icon" disabled={rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 /></Button>
-          </div>
-        ))}
-        <Button variant="outline" size="sm" onClick={() => setRows([...rows, blank()])}><Plus /> Add procedure</Button>
-      </div>
+      <InvoiceItemsFields rows={rows} onChange={setRows} />
+      <InvoiceDescriptionField value={description} onChange={setDescription} />
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="flex gap-2">
           <Input inputMode="numeric" placeholder="Discount" value={disc} onChange={(e) => setDisc(e.target.value)} />

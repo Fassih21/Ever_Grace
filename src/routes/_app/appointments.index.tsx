@@ -112,6 +112,7 @@ function Appointments() {
           ) : (
             slots.map((s) => {
               const a = startAt(s.sort_order);
+              const invoiced = a && "has_invoice" in a && a.has_invoice === true;
               const cs = canc.filter((x) => x.start_slot === s.sort_order);
               if (!a && occupied(s.sort_order)) return null;
               const end = a ? slots.find((x) => x.sort_order === a.start_slot! + a.slots_count! - 1) ?? s : s;
@@ -135,7 +136,7 @@ function Appointments() {
                         </div>
                       </div>
                       <div className="text-right text-sm">
-                        {a.total_amount! > 0 ? (
+                        {invoiced || a.total_amount! > 0 ? (
                           <>
                             <div className="font-semibold">{money(a.total_amount!)}</div>
                             {(a.discount_amount ?? 0) > 0 && <div className="text-xs text-muted-foreground">Discount {money(a.discount_amount!)}</div>}
@@ -143,7 +144,7 @@ function Appointments() {
                           </>
                         ) : <div className="text-xs text-muted-foreground">Price not set</div>}
                       </div>
-                      {a.status === "completed" && <Button size="sm" variant="outline" onClick={() => setInv({ patientId: a.patient_id!, date: a.appt_date! })}>Invoice</Button>}
+                      {(invoiced || a.status === "completed") && <Button size="sm" variant="outline" onClick={() => setInv({ patientId: a.patient_id!, date: a.appt_date!, appointmentId: a.id! })}>Invoice</Button>}
                       {a.status === "booked" && (
                         <div className="flex gap-2">
                           <Button size="sm" variant="outline" onClick={() => setStatus.mutate({ id: a.id!, status: "completed" })}>Mark completed</Button>
@@ -221,4 +222,3 @@ function Appointments() {
     </div>
   );
 }
- 

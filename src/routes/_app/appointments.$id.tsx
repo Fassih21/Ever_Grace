@@ -4,8 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import type { TablesUpdate } from "@/integrations/supabase/types";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { BillingPanel } from "@/components/billing-panel";
+import { ReceivePayment, type PayTarget } from "@/components/receive-payment";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { STATUS, useExtras, useServices, useSlots, useSvcLabel, type Status } from "@/lib/shared";
@@ -24,6 +27,7 @@ function Detail() {
   const extras = useExtras().data;
   const slots = useSlots().data ?? [];
   const [note, setNote] = useState<string | null>(null);
+  const [pay, setPay] = useState<PayTarget | null>(null);
 
   const q = useQuery({
     queryKey: ["appt", id],
@@ -40,8 +44,9 @@ function Detail() {
   const set = useMutation({
     mutationFn: async (status: Status) => {
       const keep = status === "cancelled";
-      const { error } = await supabase.from("appointments")
-        .update({ status, cancel_reason: keep ? text.trim() || null : null }).eq("id", id);
+      // The generated appointment enum predates on_hold.
+      const changes = { status, cancel_reason: keep ? text.trim() || null : null } as TablesUpdate<"appointments">;
+      const { error } = await supabase.from("appointments").update(changes).eq("id", id);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -55,6 +60,8 @@ function Detail() {
   if (q.isLoading) return <Skeleton className="h-64" />;
   if (!a) return <p className="text-sm text-muted-foreground">Appointment not found.</p>;
 
+  const invoiced = "has_invoice" in a && a.has_invoice === true;
+  const priced = invoiced || a.total_amount! > 0;
   const s0 = slots.find((s) => s.sort_order === a.start_slot);
   const s1 = slots.find((s) => s.sort_order === a.start_slot! + a.slots_count! - 1) ?? s0;
   const svc = label(id, a.service_id) || "—";
@@ -76,14 +83,19 @@ function Detail() {
         {row("Service", svc)}
         {row("Date", fmtDate(a.appt_date!, { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}
         {s0 && s1 && row("Time", `${fmtTime(s0.start_time)} – ${fmtTime(s1.end_time)}`)}
-        {a.total_amount! > 0 ? row("Total", money(a.total_amount!)) : row("Price", "Not set")}
-        {a.total_amount! > 0 && row("Paid", money(a.paid_total!))}
-        {a.total_amount! > 0 && row("Pending", money(a.balance!))}
+        {priced ? row("Total", money(a.total_amount!)) : row("Price", "Not set")}
+        {priced && row("Paid", money(a.paid_total ?? 0))}
+        {priced && row("Pending", money(a.balance ?? 0))}
       </div>
-      {(a.status !== "cancelled" && a.status !== "no_show") && (
+      {(a.status !== "cancelled" && a.status !== "no_show") && (invoiced ? (
+        <div className="mb-5 flex flex-wrap items-center gap-3">
+          {(a.balance ?? 0) > 0 && <Button onClick={() => setPay({ id, balance: a.balance!, who: q.data?.p?.name ?? "Patient" })}>Receive {money(a.balance!)}</Button>}
+          <Button variant="outline" asChild><Link to="/invoices">Go to invoices</Link></Button>
+        </div>
+      ) : (
         <BillingPanel key={`${a.total_amount}-${a.paid_total}`} id={id} total={a.total_amount!} discount={a.discount_amount ?? 0} paid={a.paid_total ?? 0}
           defaultPrice={[a.service_id, ...(extras?.get(id) ?? [])].reduce((t, sid) => t + (services.find((s) => s.id === sid)?.default_price ?? 0), 0)} />
-      )}
+      ))}
 
       <div className="mb-2 text-sm font-semibold">Status</div>
       <div className="grid grid-cols-2 gap-3">
@@ -102,6 +114,7 @@ function Detail() {
       </div>
       <Input className="mt-4" placeholder="Note (hold / cancel reason)" value={text} onChange={(e) => setNote(e.target.value)} />
       <p className="mt-1 text-xs text-muted-foreground">Note pehle likho, phir On hold / Cancelled dabao.</p>
+      <ReceivePayment target={pay} onClose={() => setPay(null)} />
     </div>
   );
 }
