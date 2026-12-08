@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { useClinicAccess } from "@/components/clinic-access";
+import { hasPermission } from "@/lib/permissions";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +30,11 @@ export function MakeInvoice({ target, onClose }: { target: InvTarget | null; onC
 }
 
 function Form({ target }: { target: InvTarget }) {
+  const access = useClinicAccess();
+  const canSave = hasPermission(access, "billing.view")
+    && hasPermission(access, "patients.view") && hasPermission(access, "appointments.view");
+  const canCreateVisit = hasPermission(access, "appointments.create") && hasPermission(access, "patients.create");
+  const canWriteGender = hasPermission(access, "patients.edit");
   const services = useServices().data ?? [];
   const [name, setName] = useState(target.name);
   const [phone, setPhone] = useState(target.phone);
@@ -45,7 +52,7 @@ function Form({ target }: { target: InvTarget }) {
   const [hideO, setHideDisc] = useState<boolean | null>(null);
   const hideDisc = hideO ?? cfg.invoice_hide_discount;
   const [apptId, setApptId] = useState<string | null>(null);
-  const [keep, setKeep] = useState(true);
+  const [keep, setKeep] = useState(canSave);
   const [saved, setSaved] = useState<VisitInvoice | null>(null);
   const [invoiceId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
@@ -76,7 +83,8 @@ function Form({ target }: { target: InvTarget }) {
   const { items, subtotal, error: itemError } = readInvoiceItems(rows);
   const discount = Math.min(pct ? Math.round((subtotal * num(disc)) / 100) : num(disc), subtotal);
   const total = subtotal - discount;
-  const paid = num(received);
+  const canRecordPayment = !keep || hasPermission(access, "billing.create");
+  const paid = canRecordPayment ? num(received) : 0;
   const prevPaid = linked?.paid_total ?? 0;
   const balance = Math.max(total - paid - prevPaid, 0);
   const paymentError = total < prevPaid ? "Total cannot be less than the amount already paid."
@@ -96,6 +104,7 @@ function Form({ target }: { target: InvTarget }) {
         }
         if (keep && !validPhone) throw new Error("Valid phone daalein, ya 'Don't save' chunein");
         if (keep && appts.isError) throw new Error("Could not look up the patient's visits. Retry or choose 'Don't save'.");
+        if (keep && !linked && !canCreateVisit) throw new Error("Choose an existing visit or download a PDF only.");
       }
       if (print) {
         preview = window.open("", "_blank");
@@ -112,7 +121,7 @@ function Form({ target }: { target: InvTarget }) {
         if (!invoice) throw new Error("Could not load the saved invoice.");
         setSaved(invoice);
       } else if (keep && !invoice) {
-        invoice = await saveVisitInvoice(draft, { ...patient, phone: ph }, linked?.id ?? null, paid, method);
+        invoice = await saveVisitInvoice(draft, { ...patient, phone: ph, gender: canWriteGender ? gender : null }, linked?.id ?? null, paid, method);
         setSaved(invoice);
         void qc.invalidateQueries();
       }
@@ -147,17 +156,17 @@ function Form({ target }: { target: InvTarget }) {
           }
           setPhone(e.target.value);
         }} />
-        <PatientGenderSelect className="col-span-2 min-w-0" emptyLabel="Gender (optional)" value={gender} onChange={(e) => setGenderChoice(e.target.value)} />
+        <PatientGenderSelect className="col-span-2 min-w-0" emptyLabel="Gender (optional)" value={gender} disabled={keep && !canWriteGender} onChange={(e) => setGenderChoice(e.target.value)} />
         <Input className="sm:col-span-3" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         <Input className="sm:col-span-3" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
       </div>
-        <select aria-label="Save invoice" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={keep ? "save" : "no"} onChange={(e) => setKeep(e.target.value === "save")}>
+        {canSave ? <select aria-label="Save invoice" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={keep ? "save" : "no"} onChange={(e) => setKeep(e.target.value === "save")}>
           <option value="save">Save in patient list and dashboard (needs phone)</option>
           <option value="no">Don't save (PDF only)</option>
-        </select>
+        </select> : <p className="text-sm text-muted-foreground">PDF only</p>}
       {keep && list.length > 0 && (
         <select aria-label="Link to visit" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={linked?.id ?? ""} onChange={(e) => setApptId(e.target.value)}>
-          <option value="">Create a new visit</option>
+          <option value="" disabled={!canCreateVisit}>{canCreateVisit ? "Create a new visit" : "Choose a visit"}</option>
           {list.map((a) => <option key={a.id!} value={a.id!}>{fmtDate(a.appt_date!, { day: "numeric", month: "short" })} · {services.find((x) => x.id === a.service_id)?.name ?? (a.start_slot === null ? "Walk-in" : "Visit")}{"has_invoice" in a && a.has_invoice === true ? " · Invoice saved" : a.total_amount ? ` · ${money(a.total_amount)}` : " · price not set"}</option>)}
         </select>
       )}
@@ -169,12 +178,12 @@ function Form({ target }: { target: InvTarget }) {
           <Input inputMode="numeric" placeholder="Discount" value={disc} onChange={(e) => setDisc(e.target.value)} />
           <Button variant="outline" className="w-14" onClick={() => setPct(!pct)}>{pct ? "%" : "Rs"}</Button>
         </div>
-        <div className="flex gap-2">
+        {canRecordPayment && <div className="flex gap-2">
           <Input inputMode="numeric" placeholder="Received" value={received} onChange={(e) => setReceived(e.target.value)} />
           <select className="rounded-md border bg-background px-2 text-sm" value={method} onChange={(e) => setMethod(e.target.value as Method)}>
             {METHODS.map((m) => <option key={m.v} value={m.v}>{m.l}</option>)}
           </select>
-        </div>
+        </div>}
       </div>
       <div className="space-y-1 border-t pt-3 text-sm">
         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{money(subtotal)}</span></div>

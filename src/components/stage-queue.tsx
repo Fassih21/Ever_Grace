@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { clinicDb } from "@/lib/clinic-db";
+import { usePermission } from "@/components/clinic-access";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useDayAppts, useSvcLabel } from "@/lib/shared";
@@ -17,11 +18,13 @@ export type StageKey = (typeof STAGES)[number]["k"];
 
 export function useStages() {
   const today = todayPK();
+  const allowed = usePermission("appointments.view");
   return useQuery({
     queryKey: ["stages", today],
+    enabled: allowed,
     queryFn: async () => {
-      const { data } = await (supabase as any).from("appointments").select("id,stage").eq("appt_date", today);
-      return new Map<string, string>((data ?? []).map((r: { id: string; stage: string }) => [r.id, r.stage]));
+      const { data } = await clinicDb.from("appointments").select("id,stage").eq("appt_date", today);
+      return new Map((data ?? []).map((row) => [row.id, row.stage]));
     },
   });
 }
@@ -29,13 +32,14 @@ export function useStages() {
 export function StageQueue({ stage, onClose }: { stage: StageKey | null; onClose: () => void }) {
   const today = todayPK();
   const qc = useQueryClient();
+  const canEdit = usePermission("appointments.edit");
   const rows = useDayAppts(today).data ?? [];
   const stages = useStages().data;
   const label = useSvcLabel();
   const st = STAGES.find((s) => s.k === stage);
   const set = useMutation({
     mutationFn: async (v: { id: string; stage: string }) => {
-      const { error } = await (supabase as any).rpc("set_appointment_stage", { p_appointment_id: v.id, p_stage: v.stage });
+      const { error } = await clinicDb.rpc("set_appointment_stage", { p_appointment_id: v.id, p_stage: v.stage });
       if (error) throw error;
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["stages"] }),
@@ -61,11 +65,11 @@ export function StageQueue({ stage, onClose }: { stage: StageKey | null; onClose
         {st && "from" in st && (
           <div className="px-4 pb-6">
             {todo.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No patients waiting.</p>}
-            {todo.map((r) => item(r, <Button size="sm" disabled={set.isPending} onClick={() => set.mutate({ id: r.id!, stage: st.k })}>{st.act}</Button>))}
+            {todo.map((r) => item(r, canEdit && <Button size="sm" disabled={set.isPending} onClick={() => set.mutate({ id: r.id!, stage: st.k })}>{st.act}</Button>))}
             {done.length > 0 && (
               <>
                 <div className="mb-1 mt-6 text-xs font-semibold uppercase text-muted-foreground">Done ({done.length})</div>
-                {done.map((r) => item(r, <Button size="sm" variant="ghost" disabled={set.isPending} onClick={() => set.mutate({ id: r.id!, stage: st.from })}>Undo</Button>))}
+                {done.map((r) => item(r, canEdit && <Button size="sm" variant="ghost" disabled={set.isPending} onClick={() => set.mutate({ id: r.id!, stage: st.from })}>Undo</Button>))}
               </>
             )}
           </div>

@@ -4,14 +4,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
-import type { TablesUpdate } from "@/integrations/supabase/types";
+import { clinicDb } from "@/lib/clinic-db";
+import { useClinicAccess } from "@/components/clinic-access";
+import { hasPermission } from "@/lib/permissions";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { BillingPanel } from "@/components/billing-panel";
 import { ReceivePayment, type PayTarget } from "@/components/receive-payment";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { STATUS, useExtras, useServices, useSlots, useSvcLabel, type Status } from "@/lib/shared";
+import { appointmentDisplay, appointmentQuery, STATUS, useExtras, useServices, useSlots, useSvcLabel, type Status } from "@/lib/shared";
 import { fmtDate, fmtTime, money } from "@/lib/format";
 
 export const Route = createFileRoute("/_app/appointments/$id")({
@@ -20,6 +22,12 @@ export const Route = createFileRoute("/_app/appointments/$id")({
 });
 
 function Detail() {
+  const access = useClinicAccess();
+  const billing = hasPermission(access, "billing.view");
+  const canChangePrice = hasPermission(access, "billing.edit");
+  const canReceive = hasPermission(access, "billing.create");
+  const canEdit = hasPermission(access, "appointments.edit");
+  const canCancel = hasPermission(access, "appointments.delete");
   const { id } = Route.useParams();
   const qc = useQueryClient();
   const services = useServices().data ?? [];
@@ -32,9 +40,12 @@ function Detail() {
   const q = useQuery({
     queryKey: ["appt", id],
     queryFn: async () => {
-      const { data: a, error } = await supabase.from("appointment_balance").select("*").eq("id", id).single();
+      const { data: record, error } = await appointmentQuery(billing).eq("id", id).single();
       if (error) throw error;
-      const { data: p } = await supabase.from("patients").select("name,phone").eq("id", a.patient_id!).single();
+      const a = appointmentDisplay(record);
+      const { data: p } = a.patient_id && hasPermission(access, "patients.view")
+        ? await supabase.from("patients").select("name,phone").eq("id", a.patient_id).maybeSingle()
+        : { data: null };
       return { a, p };
     },
   });
@@ -43,10 +54,9 @@ function Detail() {
 
   const set = useMutation({
     mutationFn: async (status: Status) => {
-      const keep = status === "cancelled";
-      // The generated appointment enum predates on_hold.
-      const changes = { status, cancel_reason: keep ? text.trim() || null : null } as TablesUpdate<"appointments">;
-      const { error } = await supabase.from("appointments").update(changes).eq("id", id);
+      const { error } = await clinicDb.rpc("clinic_set_appointment_status", {
+        p_appointment_id: id, p_status: status, p_reason: text.trim() || null,
+      });
       if (error) throw error;
     },
     onSuccess: () => {
@@ -61,7 +71,7 @@ function Detail() {
   if (!a) return <p className="text-sm text-muted-foreground">Appointment not found.</p>;
 
   const invoiced = "has_invoice" in a && a.has_invoice === true;
-  const priced = invoiced || a.total_amount! > 0;
+  const priced = invoiced || (a.total_amount ?? 0) > 0;
   const s0 = slots.find((s) => s.sort_order === a.start_slot);
   const s1 = slots.find((s) => s.sort_order === a.start_slot! + a.slots_count! - 1) ?? s0;
   const svc = label(id, a.service_id) || "—";
@@ -83,27 +93,27 @@ function Detail() {
         {row("Service", svc)}
         {row("Date", fmtDate(a.appt_date!, { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}
         {s0 && s1 && row("Time", `${fmtTime(s0.start_time)} – ${fmtTime(s1.end_time)}`)}
-        {priced ? row("Total", money(a.total_amount!)) : row("Price", "Not set")}
+        {billing && (priced ? row("Total", money(a.total_amount!)) : row("Price", "Not set"))}
         {priced && row("Paid", money(a.paid_total ?? 0))}
         {priced && row("Pending", money(a.balance ?? 0))}
       </div>
-      {(a.status !== "cancelled" && a.status !== "no_show") && (invoiced ? (
+      {billing && a.status !== "cancelled" && a.status !== "no_show" && (invoiced || !canChangePrice ? (
         <div className="mb-5 flex flex-wrap items-center gap-3">
-          {(a.balance ?? 0) > 0 && <Button onClick={() => setPay({ id, balance: a.balance!, who: q.data?.p?.name ?? "Patient" })}>Receive {money(a.balance!)}</Button>}
-          <Button variant="outline" asChild><Link to="/invoices">Go to invoices</Link></Button>
+          {canReceive && (a.balance ?? 0) > 0 && <Button onClick={() => setPay({ id, balance: a.balance!, who: q.data?.p?.name ?? "Patient" })}>Receive {money(a.balance!)}</Button>}
+          {invoiced && hasPermission(access, "invoices.view") && <Button variant="outline" asChild><Link to="/invoices">Go to invoices</Link></Button>}
         </div>
       ) : (
-        <BillingPanel key={`${a.total_amount}-${a.paid_total}`} id={id} total={a.total_amount!} discount={a.discount_amount ?? 0} paid={a.paid_total ?? 0}
+        <BillingPanel key={`${a.total_amount}-${a.paid_total}`} id={id} total={a.total_amount!} discount={a.discount_amount ?? 0} paid={a.paid_total ?? 0} canReceive={canReceive}
           defaultPrice={[a.service_id, ...(extras?.get(id) ?? [])].reduce((t, sid) => t + (services.find((s) => s.id === sid)?.default_price ?? 0), 0)} />
       ))}
 
       <div className="mb-2 text-sm font-semibold">Status</div>
       <div className="grid grid-cols-2 gap-3">
-        {(Object.keys(STATUS) as Status[]).map((k) => (
+        {(Object.keys(STATUS) as Status[]).filter((k) => k === a.status || (k === "cancelled" ? canCancel : canEdit && (a.status !== "cancelled" || canCancel))).map((k) => (
           <button
             key={k}
             type="button"
-            disabled={set.isPending}
+            disabled={set.isPending || k === a.status}
             onClick={() => a.status !== k && set.mutate(k)}
             className={cn("rounded-xl border-2 px-4 py-3 text-sm font-semibold transition",
               STATUS[k].cls, a.status === k ? "border-current" : "border-transparent opacity-60 hover:opacity-100")}
@@ -112,8 +122,7 @@ function Detail() {
           </button>
         ))}
       </div>
-      <Input className="mt-4" placeholder="Note (hold / cancel reason)" value={text} onChange={(e) => setNote(e.target.value)} />
-      <p className="mt-1 text-xs text-muted-foreground">Note pehle likho, phir On hold / Cancelled dabao.</p>
+      {canCancel && <Input className="mt-4" placeholder="Cancellation reason (optional)" value={text} onChange={(e) => setNote(e.target.value)} />}
       <ReceivePayment target={pay} onClose={() => setPay(null)} />
     </div>
   );

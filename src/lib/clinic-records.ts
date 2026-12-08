@@ -14,7 +14,7 @@ function checkActionError(error: PostgrestError | null) {
   throw error;
 }
 
-export async function deleteClinicRecord(table: "expenses" | "staff", id: string) {
+export async function deleteClinicRecord(table: "expenses" | "staff" | "patients", id: string) {
   const { error } = await db.rpc("delete_clinic_record", { p_table: table, p_id: id });
   checkActionError(error);
 }

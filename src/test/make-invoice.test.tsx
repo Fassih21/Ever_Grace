@@ -7,6 +7,7 @@ import { MakeInvoice } from "@/components/make-invoice";
 import { ReceivePayment } from "@/components/receive-payment";
 import { todayPK } from "@/lib/format";
 import type { InvoiceData } from "@/lib/invoice";
+import type { Me, Permission } from "@/lib/permissions";
 import { DEFAULTS } from "@/lib/settings";
 import { Route as InvoicesRoute } from "@/routes/_app/invoices";
 
@@ -16,9 +17,17 @@ const mock = vi.hoisted(() => ({
   pdf: vi.fn(),
   download: vi.fn(),
   error: vi.fn(),
+  access: { id: "owner", name: "Owner", role: "owner", revision: 0, permissions: [] } as Me,
 }));
 
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc: mock.rpc, from: mock.from } }));
+vi.mock("@/components/clinic-access", async () => {
+  const { hasPermission } = await import("@/lib/permissions");
+  return {
+    useClinicAccess: () => mock.access,
+    usePermission: (permission: Permission) => hasPermission(mock.access, permission),
+  };
+});
 vi.mock("@/lib/invoice", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/invoice")>(),
   buildInvoicePdf: mock.pdf,
@@ -81,6 +90,7 @@ let payments: Payment[];
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mock.access = { id: "owner", name: "Owner", role: "owner", revision: 0, permissions: [] };
   payments = [];
   mock.from.mockImplementation((table: string) => from(table, payments, false));
   mock.pdf.mockResolvedValue(new Blob());
@@ -319,7 +329,7 @@ describe("Saved invoice edits and reprints", () => {
 
   it("offers Edit for saved visits and downloads legacy walk-ins with their original billing", async () => {
     const client = queryClient();
-    client.setQueryData(["appts", todayPK()], []);
+    client.setQueryData(["appts", "scheduled", todayPK()], []);
     const walkin = { ...existing, id: "walkin", items: [{ name: "Legacy Facial", qty: 2, price: 6000 }], total: 11000, discount: 1000, paid: 11000, method: "cash" };
     client.setQueryData(["walkin-all"], [{ ...walkin, ...patient }]);
     client.setQueryData(["visit-invoices"], { pages: [[{ invoice, patient: { ...patient, name: invoice.patient_name } }]], pageParams: [0] });
@@ -334,5 +344,21 @@ describe("Saved invoice edits and reprints", () => {
     click("Edit");
     expect(screen.getByRole("dialog", { name: "Edit invoice" })).toBeInTheDocument();
     expect(screen.getByLabelText("Patient name")).toHaveValue("Invoice Name");
+  });
+
+  it("shows saved invoice totals without payment or edit controls to an invoice-only reader", () => {
+    mock.access = { id: "staff", name: "Staff", role: "staff", revision: 1, permissions: ["invoices.view"] };
+    const client = queryClient();
+    client.setQueryData(["walkin-all"], []);
+    client.setQueryData(["visit-invoices"], {
+      pages: [[{ invoice, patient: { name: invoice.patient_name, phone: "" } }]],
+      pageParams: [0],
+    });
+    const Invoices = InvoicesRoute.options.component!;
+    render(<QueryClientProvider client={client}><Invoices /></QueryClientProvider>);
+    expect(screen.getByText("Rs 33,000")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /new invoice|edit|download/i })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Search name or phone")).not.toBeInTheDocument();
+    expect(mock.from).not.toHaveBeenCalled();
   });
 });

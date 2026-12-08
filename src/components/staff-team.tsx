@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { deleteClinicRecord, LinkedHistoryError } from "@/lib/clinic-records";
 import { fmtDate, todayPK } from "@/lib/format";
+import { hasPermission, type Me } from "@/lib/permissions";
 import {
   deactivateStaff,
   formatPayrollMoney,
@@ -35,10 +36,15 @@ import {
 const field = "grid gap-1.5 text-sm font-medium";
 type StaffAction = { member: StaffProfile; action: "delete" | "deactivate" };
 
-export function StaffTeam() {
+export function StaffTeam({ access }: { access: Me }) {
   const client = useQueryClient();
-  const staff = useStaff();
-  const salaryRates = useStaffSalaryRates();
+  const canCreate = hasPermission(access, "staff.create");
+  const canEdit = hasPermission(access, "staff.edit");
+  const canDelete = hasPermission(access, "staff.delete");
+  const canViewPay = hasPermission(access, "payroll.view");
+  const canEditPay = hasPermission(access, "payroll.edit");
+  const staff = useStaff(canViewPay);
+  const salaryRates = useStaffSalaryRates(canViewPay);
   const month = `${todayPK().slice(0, 7)}-01`;
   const [confirm, setConfirm] = useState<StaffAction | null>(null);
   const changeStaff = useMutation({
@@ -68,21 +74,21 @@ export function StaffTeam() {
         Could not load staff details.
       </p>
     );
-  if (!staff.data || salaryRates.data === undefined)
+  if (!staff.data || (canViewPay && salaryRates.data === undefined))
     return <p className="mt-4 text-sm">Loading staff…</p>;
 
   const rates = salaryRates.data ?? [];
   const canSave = salaryRates.data !== null;
   return (
     <div className="mt-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-end gap-3">
+      {canCreate && <div className="flex flex-wrap items-center justify-end gap-3">
         {!canSave && (
           <p className="flex-1 text-sm text-muted-foreground">
             Staff profile and salary editing require the payroll database update.
           </p>
         )}
-        <StaffProfileDialog rates={rates} disabled={!canSave} />
-      </div>
+        <StaffProfileDialog rates={rates} disabled={!canSave} canEditPay={canEditPay} />
+      </div>}
       <div className="divide-y overflow-hidden rounded-2xl border bg-card">
         {staff.data.length === 0 && (
           <p className="p-10 text-center text-sm text-muted-foreground">No staff yet.</p>
@@ -104,7 +110,7 @@ export function StaffTeam() {
                 <div className="font-semibold">{member.name}</div>
                 {details && <p className="text-sm text-muted-foreground">{details}</p>}
               </div>
-              <div className="text-sm tabular-nums">
+              {canViewPay && <div className="text-sm tabular-nums">
                 <div>
                   <span className="font-semibold">
                     {formatPayrollMoney(salaryRateForMonth(member, month, memberRates))}
@@ -117,12 +123,12 @@ export function StaffTeam() {
                     {fmtDate(nextRate.effective_month, { month: "short", year: "numeric" })}
                   </div>
                 )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <StaffProfileDialog staff={member} rates={memberRates} disabled={!canSave} />
-                {member.active && <Button type="button" size="sm" variant="outline" aria-label={`Deactivate ${member.name}`} onClick={() => chooseAction({ member, action: "deactivate" })}>Deactivate</Button>}
-                <Button type="button" size="sm" variant="outline" className="text-destructive" aria-label={`Delete ${member.name}`} onClick={() => chooseAction({ member, action: "delete" })}>Delete</Button>
-              </div>
+              </div>}
+              {(canEdit || canDelete) && <div className="flex flex-wrap gap-2">
+                {canEdit && <StaffProfileDialog staff={member} rates={memberRates} disabled={!canSave} canEditPay={canEditPay} />}
+                {canEdit && member.active && <Button type="button" size="sm" variant="outline" aria-label={`Deactivate ${member.name}`} onClick={() => chooseAction({ member, action: "deactivate" })}>Deactivate</Button>}
+                {canDelete && <Button type="button" size="sm" variant="outline" className="text-destructive" aria-label={`Delete ${member.name}`} onClick={() => chooseAction({ member, action: "delete" })}>Delete</Button>}
+              </div>}
             </div>
           );
         })}
@@ -136,7 +142,7 @@ export function StaffTeam() {
             : `${confirm.member.name} ka record permanently delete ho jayega agar koi linked history nahi hai.`
         )}
         action={confirm && (blocked
-          ? confirm.member.active ? {
+          ? canEdit && confirm.member.active ? {
               label: "Deactivate…",
               run: () => chooseAction({ member: confirm.member, action: "deactivate" }),
             } : null
@@ -153,10 +159,12 @@ function StaffProfileDialog({
   staff,
   rates,
   disabled,
+  canEditPay,
 }: {
   staff?: StaffProfile;
   rates: StaffSalaryRate[];
   disabled: boolean;
+  canEditPay: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -179,13 +187,13 @@ function StaffProfileDialog({
         >
           <DialogHeader>
             <DialogTitle>{staff ? `Edit ${staff.name}` : "Add staff member"}</DialogTitle>
-            {staff && (
+            {staff && canEditPay && (
               <DialogDescription>
                 A salary change starts in the selected month. Paid months keep their saved amounts.
               </DialogDescription>
             )}
           </DialogHeader>
-          <StaffProfileForm staff={staff} rates={rates} close={() => setOpen(false)} />
+          <StaffProfileForm staff={staff} rates={rates} canEditPay={canEditPay} close={() => setOpen(false)} />
         </DialogContent>
       )}
     </Dialog>
@@ -195,10 +203,12 @@ function StaffProfileDialog({
 function StaffProfileForm({
   staff,
   rates,
+  canEditPay,
   close,
 }: {
   staff: StaffProfile | undefined;
   rates: StaffSalaryRate[];
+  canEditPay: boolean;
   close: () => void;
 }) {
   const client = useQueryClient();
@@ -242,7 +252,7 @@ function StaffProfileForm({
       age: form.age === "" ? null : Number(form.age),
       designation: form.designation.trim() || null,
       active: form.active,
-      salary: amount === existingRate ? null : amount,
+      salary: !canEditPay || amount === existingRate ? null : amount,
       effectiveMonth: staff ? effectiveMonth : null,
     };
     if (staff?.active && !changes.active) {
@@ -294,7 +304,7 @@ function StaffProfileForm({
             onChange={(event) => setForm({ ...form, designation: event.target.value })}
           />
         </label>
-        <label className={field}>
+        {canEditPay && <label className={field}>
           Monthly salary (PKR)
           <Input
             required
@@ -305,8 +315,8 @@ function StaffProfileForm({
             value={salary}
             onChange={(event) => setSalaryInput(event.target.value)}
           />
-        </label>
-        {staff && (
+        </label>}
+        {staff && canEditPay && (
           <label className={field}>
             Effective month
             <Input

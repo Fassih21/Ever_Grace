@@ -23,7 +23,7 @@ function useBookingCounts(key: unknown[], start: string, end: string, enabled = 
     enabled,
     queryFn: async () => {
       const { data } = await supabase
-        .from("appointment_balance")
+        .from("appointments")
         .select("appt_date")
         .gte("appt_date", start)
         .lte("appt_date", end)

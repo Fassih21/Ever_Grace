@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Calendar } from "@/components/ui/calendar";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { useMe } from "@/lib/auth";
+import { usePermission } from "@/components/clinic-access";
+import { cn } from "@/lib/utils";
 import { deactivateExpense, deleteClinicRecord, LinkedHistoryError } from "@/lib/clinic-records";
 import { METHODS, chip, type Method } from "@/lib/shared";
 import { fmtDate, monthRange, money, todayPK } from "@/lib/format";
@@ -34,7 +35,10 @@ function refreshExpenses(client: QueryClient) {
 
 function Expenses() {
   const qc = useQueryClient();
-  const owner = useMe().data?.role === "owner";
+  const canView = usePermission("expenses.view");
+  const canCreate = usePermission("expenses.create");
+  const canEdit = usePermission("expenses.edit");
+  const canDelete = usePermission("expenses.delete");
   const [month, setMonth] = useState(todayPK().slice(0, 7));
   const [day, setDay] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ExpenseAction | null>(null);
@@ -48,7 +52,7 @@ function Expenses() {
 
   const list = useQuery({
     queryKey: ["expenses", month],
-    enabled: owner,
+    enabled: canView,
     queryFn: async () => {
       const r = monthRange(month);
       const { data, error } = await supabase
@@ -88,15 +92,12 @@ function Expenses() {
   return (
     <div>
       <h1 className="serif text-2xl md:text-3xl">Expenses</h1>
-      <p className="text-sm text-muted-foreground">
-        {owner ? "Add and review clinic expenses." : "Add expenses. The owner reviews the list."}
-      </p>
-      <div className="mt-5 grid gap-5 lg:grid-cols-[380px_1fr]">
-        <div className="self-start rounded-2xl border bg-card p-5">
+      <div className={cn("mt-5 grid gap-5", canView && canCreate && "lg:grid-cols-[380px_1fr]")}>
+        {canCreate && <div className="w-full max-w-xl self-start rounded-2xl border bg-card p-5">
           <h2 className="text-lg font-semibold">Add expense</h2>
           <ExpenseForm />
-        </div>
-        {owner && (
+        </div>}
+        {canView && (
           <div className="self-start overflow-hidden rounded-2xl border bg-card">
             <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
               <Input
@@ -176,19 +177,20 @@ function Expenses() {
                     {e.method.replace("_", " ")}
                   </div>
                   <div className="w-24 text-right font-semibold">{money(e.amount)}</div>
-                  <div className="ml-auto flex gap-2">
-                    <EditExpense expense={e} />
-                    <Button type="button" size="sm" variant="outline" className="text-destructive" aria-label={`Delete expense ${e.category}`} onClick={() => chooseAction({ expense: e, action: "delete" })}>
+                  {(canEdit || canDelete) && <div className="ml-auto flex flex-wrap gap-2">
+                    {canEdit && <EditExpense expense={e} />}
+                    {canEdit && !e.deactivated_at && <Button type="button" size="sm" variant="outline" aria-label={`Deactivate expense ${e.category}`} onClick={() => chooseAction({ expense: e, action: "deactivate" })}>Deactivate</Button>}
+                    {canDelete && <Button type="button" size="sm" variant="outline" className="text-destructive" aria-label={`Delete expense ${e.category}`} onClick={() => chooseAction({ expense: e, action: "delete" })}>
                       Delete
-                    </Button>
-                  </div>
+                    </Button>}
+                  </div>}
                 </div>
               ))
             )}
           </div>
         )}
       </div>
-      {owner && (
+      {(canEdit || canDelete) && (
         <ConfirmActionDialog
           open={confirm !== null}
           title={deactivating ? "Deactivate expense?" : "Delete expense permanently?"}
@@ -199,7 +201,7 @@ function Expenses() {
             </>
           )}
           action={confirm && (blocked
-            ? confirm.expense.deactivated_at ? null : {
+            ? confirm.expense.deactivated_at || !canEdit ? null : {
                 label: "Deactivate…",
                 run: () => chooseAction({ expense: confirm.expense, action: "deactivate" }),
               }

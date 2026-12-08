@@ -1,4 +1,4 @@
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
@@ -15,8 +15,12 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ReceivePayment, type PayTarget } from "@/components/receive-payment";
 import { InvoiceDialog, type InvoiceTarget } from "@/components/invoice-dialog";
-import { useMe } from "@/lib/auth";
-import { chip, useServices, useSvcLabel } from "@/lib/shared";
+import { useClinicAccess } from "@/components/clinic-access";
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
+import { canDownloadVisitInvoice, hasPermission } from "@/lib/permissions";
+import { clinicDb } from "@/lib/clinic-db";
+import { deleteClinicRecord } from "@/lib/clinic-records";
+import { appointmentDisplay, appointmentQuery, chip, useServices, useSvcLabel } from "@/lib/shared";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { downloadBlob } from "@/lib/invoice";
 import { findVisitInvoice, makeSavedVisitInvoicePdf } from "@/lib/visit-invoices";
@@ -38,7 +42,20 @@ const lbl = "mb-1.5 block text-xs text-muted-foreground";
 function Detail() {
   const { id } = Route.useParams();
   const qc = useQueryClient();
-  const owner = useMe().data?.role === "owner";
+  const nav = useNavigate();
+  const access = useClinicAccess();
+  const billing = hasPermission(access, "billing.view");
+  const canPrice = hasPermission(access, "billing.edit");
+  const canReceive = hasPermission(access, "billing.create");
+  const canVoid = hasPermission(access, "billing.delete");
+  const appointments = hasPermission(access, "appointments.view");
+  const canViewVisits = appointments || billing;
+  const canCreate = hasPermission(access, "patients.create");
+  const canEdit = hasPermission(access, "patients.edit");
+  const canDelete = hasPermission(access, "patients.delete");
+  const canDownload = canDownloadVisitInvoice(access);
+  const canCreateInvoice = hasPermission(access, "invoices.create");
+  const [deleting, setDeleting] = useState(false);
   const [pay, setPay] = useState<PayTarget | null>(null);
   const [inv, setInv] = useState<InvoiceTarget | null>(null);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
@@ -52,11 +69,25 @@ function Detail() {
   const q = useQuery({
     queryKey: ["patient-detail", id],
     queryFn: async () => {
-      const { data: p } = await supabase.from("patients").select("id,name,phone,gender").eq("id", id).maybeSingle();
-      const { data: v } = await supabase.from("appointment_balance").select("*").eq("patient_id", id).order("appt_date", { ascending: false });
-      const { data: pays } = await supabase.from("payments").select("*").eq("patient_id", id).order("paid_at", { ascending: false });
-      const { data: plans } = await supabase.from("treatment_plans").select("*").eq("patient_id", id).order("created_at", { ascending: false });
-      return { p, v: v ?? [], pays: pays ?? [], plans: plans ?? [] };
+      const [patient, visits, payments, plans] = await Promise.all([
+        supabase.from("patients").select("id,name,phone,gender").eq("id", id).maybeSingle(),
+        canViewVisits ? appointmentQuery(billing).eq("patient_id", id).order("appt_date", { ascending: false }) : null,
+        billing ? supabase.from("payments").select("*").eq("patient_id", id).order("paid_at", { ascending: false }) : null,
+        supabase.from("treatment_plans").select("id,service_id,total_sessions,status").eq("patient_id", id).order("created_at", { ascending: false }),
+      ]);
+      for (const result of [patient, visits, payments, plans]) if (result?.error) throw result.error;
+      const planRows = plans.data ?? [];
+      const prices = billing && planRows.length
+        ? await clinicDb.from("clinic_treatment_plan_prices").select("plan_id,total_price").in("plan_id", planRows.map((p) => p.id))
+        : null;
+      if (prices?.error) throw prices.error;
+      return {
+        p: patient.data,
+        v: (visits?.data ?? []).map(appointmentDisplay),
+        pays: payments?.data ?? [],
+        plans: planRows,
+        prices: new Map((prices?.data ?? []).map((p) => [p.plan_id, p.total_price])),
+      };
     },
   });
 
@@ -69,9 +100,8 @@ function Detail() {
       if (invoice) {
         const { blob, filename } = await makeSavedVisitInvoicePdf(invoice, hideDiscount);
         downloadBlob(blob, filename);
-      } else {
-        setInv({ patientId: id, date });
-      }
+      } else if (canCreateInvoice) setInv({ patientId: id, date });
+      else toast.error("No saved invoice for this visit");
     } catch (error) {
       toast.error((error as Error).message || "Could not load the invoice");
     } finally {
@@ -90,7 +120,7 @@ function Detail() {
 
   const voidPay = useMutation({
     mutationFn: async () => {
-      const { error } = await supabase.from("payments").update({ voided: true, void_reason: voidReason.trim() }).eq("id", voidId!);
+      const { error } = await supabase.from("payments").update({ voided: true, void_reason: voidReason.trim() }).eq("id", voidId!).select("id").single();
       if (error) throw error;
     },
     onSuccess: () => { toast.success("Payment voided"); setVoidId(null); setVoidReason(""); refresh(); },
@@ -99,8 +129,9 @@ function Detail() {
 
   const addPlan = useMutation({
     mutationFn: async () => {
-      const { error } = await supabase.from("treatment_plans").insert({
-        patient_id: id, service_id: np.service, total_sessions: Number(np.sessions), total_price: Number(np.price) || 0,
+      const { error } = await clinicDb.rpc("clinic_create_treatment_plan", {
+        p_patient_id: id, p_service_id: np.service, p_total_sessions: Number(np.sessions),
+        p_total_price: canPrice ? Number(np.price) || 0 : 0,
       });
       if (error) throw error;
     },
@@ -110,19 +141,29 @@ function Detail() {
 
   const setPlanStatus = useMutation({
     mutationFn: async (v: { id: string; status: "completed" | "cancelled" }) => {
-      const { error } = await supabase.from("treatment_plans").update({ status: v.status }).eq("id", v.id);
+      const { error } = await supabase.from("treatment_plans").update({ status: v.status }).eq("id", v.id).select("id").single();
       if (error) throw error;
     },
     onSuccess: () => { toast.success("Plan updated"); refresh(); },
     onError: (e: Error) => toast.error(e.message),
   });
 
+  const removePatient = useMutation({
+    mutationFn: () => deleteClinicRecord("patients", id),
+    onSuccess: async () => {
+      toast.success("Patient deleted");
+      await refresh();
+      await nav({ to: "/patients" });
+    },
+  });
+
   if (q.isLoading) return <Skeleton className="h-40" />;
+  if (q.isError) return <p role="alert" className="text-sm text-destructive">Could not load the patient record.</p>;
   const p = q.data?.p;
   if (!p) return <p className="text-sm text-muted-foreground">Patient not found.</p>;
   const live = q.data!.v.filter((a) => a.status === "booked" || a.status === "completed" ||
     (String(a.status) === "on_hold" && "has_invoice" in a && a.has_invoice === true));
-  const billed = live.reduce((t, a) => t + a.total_amount!, 0);
+  const billed = live.reduce((t, a) => t + (a.total_amount ?? 0), 0);
   const paid = live.reduce((t, a) => t + (a.paid_total ?? 0), 0);
   const svcName = (sid: string | null) => services.find((s) => s.id === sid)?.name ?? "Service";
   const usedBy = (planId: string) => live.filter((a) => a.plan_id === planId).length;
@@ -134,25 +175,26 @@ function Detail() {
       <Link to="/patients" className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" /> Patients</Link>
       <h1 className="serif text-2xl md:text-3xl">{p.name}</h1>
       <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
-        <span>{p.phone} · {live.length} visit{live.length === 1 ? "" : "s"}</span>
-        <EditPatientDetails key={p.id} patient={p} onSaved={refresh} />
+        <span>{p.phone}{canViewVisits ? ` · ${live.length} visit${live.length === 1 ? "" : "s"}` : ""}</span>
+        {canEdit && <EditPatientDetails key={p.id} patient={p} onSaved={refresh} />}
+        {canDelete && <Button size="sm" variant="outline" className="text-destructive" onClick={() => { removePatient.reset(); setDeleting(true); }}>Delete patient</Button>}
         <label className="flex items-center gap-2">
           Gender
           <PatientGenderSelect
             className="h-8 px-2 text-foreground"
             value={(saveGender.isPending ? saveGender.variables : p.gender) ?? ""}
-            disabled={saveGender.isPending}
+            disabled={!canEdit || saveGender.isPending}
             onChange={(e) => saveGender.mutate(e.target.value || null)}
           />
         </label>
       </div>
-      <div className="mb-5 grid grid-cols-3 gap-3">
+      {billing && <div className="mb-5 grid grid-cols-3 gap-3">
         {[["Billed", money(billed), ""], ["Paid", money(paid), "text-[#2f7d6b]"], ["Pending", money(billed - paid), billed - paid ? "text-[#b4443a]" : ""]].map(([l, v, c]) => (
           <div key={l} className="rounded-2xl border bg-card p-4"><div className="text-xs text-muted-foreground">{l}</div><div className={cn("serif mt-1 text-lg md:text-2xl", c)}>{v}</div></div>
         ))}
-      </div>
+      </div>}
 
-      <h2 className="mb-2 text-lg font-semibold">Visits</h2>
+      {canViewVisits && <><h2 className="mb-2 text-lg font-semibold">Visits</h2>
       <div className="mb-6 overflow-hidden rounded-2xl border bg-card">
         {q.data!.v.map((a) => {
           const invoiced = "has_invoice" in a && a.has_invoice === true;
@@ -162,31 +204,35 @@ function Detail() {
             <div className="w-28 text-sm font-semibold">{fmtDate(a.appt_date!, { day: "numeric", month: "short", year: "numeric" })}</div>
             <div className="min-w-0 flex-1 text-sm">{label(a.id, a.service_id) || (a.start_slot === null ? "Walk-in" : "Service")}{a.slots_count! > 1 ? ` · ${a.slots_count} slots` : ""}{a.plan_id ? " · plan" : ""}</div>
             <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize", st[a.status!])}>{a.status!.replace("_", " ")}</span>
-            <div className="w-28 text-right text-sm">{invoiced || a.total_amount! > 0 ? <><b>{money(a.paid_total ?? 0)}</b><div className="text-xs text-muted-foreground">of {money(a.total_amount!)}</div></> : <div className="text-xs text-muted-foreground">Price not set</div>}{(a.discount_amount ?? 0) > 0 && <div className="text-xs text-[#2f7d6b]">Discount {money(a.discount_amount!)}</div>}</div>
-            {(invoiced || a.status === "completed") && <Button size="sm" variant="outline" disabled={invoiceLoading} onClick={() => void openInvoice(a.id!, a.appt_date!)}>Invoice</Button>}
-            {active && !invoiced && a.total_amount === 0 ? (
+            {billing && <div className="w-28 text-right text-sm">{invoiced || (a.total_amount ?? 0) > 0 ? <><b>{money(a.paid_total ?? 0)}</b><div className="text-xs text-muted-foreground">of {money(a.total_amount!)}</div></> : <div className="text-xs text-muted-foreground">Price not set</div>}{(a.discount_amount ?? 0) > 0 && <div className="text-xs text-[#2f7d6b]">Discount {money(a.discount_amount!)}</div>}</div>}
+            {canDownload && (invoiced || (canCreateInvoice && a.status === "completed")) && <Button size="sm" variant="outline" disabled={invoiceLoading} onClick={() => void openInvoice(a.id!, a.appt_date!)}>Invoice</Button>}
+            {appointments && canPrice && active && !invoiced && a.total_amount === 0 ? (
               <Button size="sm" variant="outline" asChild><Link to="/appointments/$id" params={{ id: a.id! }}>Set price</Link></Button>
-            ) : active && (a.balance ?? 0) > 0 ? (
+            ) : canReceive && active && (a.balance ?? 0) > 0 ? (
               <Button size="sm" variant="outline" onClick={() => setPay({ id: a.id!, balance: a.balance!, who: p.name })}>Receive {money(a.balance!)}</Button>
-            ) : <div className="w-[110px]" />}
+            ) : null}
           </div>
           );
         })}
         {!q.data!.v.length && <p className="p-8 text-center text-sm text-muted-foreground">No visits yet.</p>}
-      </div>
+      </div></>}
 
       <h2 className="mb-2 text-lg font-semibold">Treatment plans</h2>
       <div className="mb-6 overflow-hidden rounded-2xl border bg-card">
         {q.data!.plans.map((pl) => {
           const used = usedBy(pl.id);
+          const price = q.data!.prices.get(pl.id);
           return (
             <div key={pl.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3.5 text-sm">
               <div className="min-w-0 flex-1">
                 <div className="font-semibold">{svcName(pl.service_id)}</div>
-                <div className="text-xs text-muted-foreground">{used} of {pl.total_sessions} sessions booked · {money(pl.total_price)} total</div>
+                <div className="text-xs text-muted-foreground">
+                  {canViewVisits ? `${used} of ${pl.total_sessions} sessions booked` : `${pl.total_sessions} sessions`}
+                  {price !== undefined && ` · ${money(price)} total`}
+                </div>
               </div>
               <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize", st[pl.status] ?? st["cancelled"])}>{pl.status}</span>
-              {pl.status === "active" && (
+              {canEdit && pl.status === "active" && (
                 <div className="flex gap-2">
                   <Button size="sm" variant="outline" onClick={() => setPlanStatus.mutate({ id: pl.id, status: "completed" })}>Complete</Button>
                   <Button size="sm" variant="outline" className="border-[#e9b8b0] text-[#b4443a]" onClick={() => setPlanStatus.mutate({ id: pl.id, status: "cancelled" })}>Cancel plan</Button>
@@ -195,22 +241,21 @@ function Detail() {
             </div>
           );
         })}
-        <div className="bg-[#f7f9f8] px-4 py-3">
+        {canCreate && <div className="bg-[#f7f9f8] px-4 py-3">
           <span className={lbl}>New plan</span>
           <div className="mb-3 flex flex-wrap gap-2">
             {services.map((s) => <button key={s.id} type="button" className={chip(np.service === s.id)} onClick={() => setNp({ ...np, service: s.id })}>{s.name}</button>)}
           </div>
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-28"><span className={lbl}>Sessions</span><Input inputMode="numeric" value={np.sessions} onChange={(e) => setNp({ ...np, sessions: e.target.value.replace(/\D/g, "") })} /></div>
-            <div className="w-36"><span className={lbl}>Total price (Rs)</span><Input inputMode="numeric" value={np.price} onChange={(e) => setNp({ ...np, price: e.target.value.replace(/\D/g, "") })} /></div>
+            {canPrice && <div className="w-36"><span className={lbl}>Total price (Rs)</span><Input inputMode="numeric" value={np.price} onChange={(e) => setNp({ ...np, price: e.target.value.replace(/\D/g, "") })} /></div>}
             <Button disabled={!planOk || addPlan.isPending} onClick={() => addPlan.mutate()}>Create plan</Button>
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">When booking this patient, choose the plan and the per-session amount fills in.</p>
-        </div>
+        </div>}
       </div>
 
-      <WalkinList id={id} />
-      <h2 className="mb-2 text-lg font-semibold">Payments</h2>
+      {hasPermission(access, "invoices.view") && <WalkinList id={id} />}
+      {billing && <><h2 className="mb-2 text-lg font-semibold">Payments</h2>
       <div className="overflow-hidden rounded-2xl border bg-card">
         {!q.data!.pays.length ? <p className="p-8 text-center text-sm text-muted-foreground">No payments yet.</p> : q.data!.pays.map((x) => {
           const a = apptOf(x.appointment_id);
@@ -222,16 +267,19 @@ function Detail() {
                 {x.voided && <div className="text-xs text-[#b4443a]">Voided: {x.void_reason}</div>}
               </div>
               <div className={cn("w-24 text-right font-semibold", x.voided && "line-through")}>{money(x.amount)}</div>
-              {owner && !x.voided ? (
+              {canVoid && !x.voided && (
                 <Button size="sm" variant="outline" className="border-[#e9b8b0] text-[#b4443a]" onClick={() => { setVoidReason(""); setVoidId(x.id); }}>Void</Button>
-              ) : <div className="w-[62px]" />}
+              )}
             </div>
           );
         })}
-      </div>
+      </div></>}
 
       <ReceivePayment target={pay} onClose={() => setPay(null)} />
       <InvoiceDialog target={inv} onClose={() => setInv(null)} />
+      <ConfirmActionDialog open={deleting} title="Delete this patient?" description="Only patients without linked clinic records can be deleted."
+        action={{ label: "Delete patient", run: () => removePatient.mutate() }} pending={removePatient.isPending}
+        error={removePatient.error?.message ?? null} onClose={() => setDeleting(false)} />
 
       <AlertDialog open={!!voidId} onOpenChange={(o) => !o && setVoidId(null)}>
         <AlertDialogContent>

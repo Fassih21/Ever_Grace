@@ -1,11 +1,13 @@
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
+import { clinicDb } from "./clinic-db";
 import type { Tables } from "@/integrations/supabase/types";
 import { monthRange, todayPK } from "@/lib/format";
 import { pageAll } from "@/lib/shared";
 
-export type StaffProfile = Tables<"staff"> & {
+export type StaffProfile = Omit<Tables<"staff">, "base_salary"> & {
+  base_salary?: number;
   gender?: string | null;
   age?: number | null;
   designation?: string | null;
@@ -32,26 +34,40 @@ function missingRelation(error: PostgrestError) {
   return error.code === "PGRST205" || error.code === "42P01";
 }
 
-export function useStaff() {
+export function useStaff(includeSalary = false) {
   return useQuery({
-    queryKey: ["staff"],
-    queryFn: async (): Promise<StaffProfile[]> =>
-      pageAll(async (from, to) => {
-        const result = await supabase
+    queryKey: includeSalary ? ["staff", "with-salary"] : ["staff"],
+    queryFn: async (): Promise<StaffProfile[]> => {
+      const roster = await pageAll(async (from, to) => {
+        const result = await clinicDb
           .from("staff")
-          .select("*")
+          .select("id,name,gender,age,designation,active,created_by,created_at,updated_at")
           .order("name")
           .order("id")
           .range(from, to);
         if (result.error) throw result.error;
         return result;
-      }),
+      });
+      if (!includeSalary) return roster;
+      const rates = await pageAll(async (from, to) => {
+        const result = await clinicDb.from("clinic_staff_base_salary").select("staff_id,base_salary").order("staff_id").range(from, to);
+        if (result.error) throw result.error;
+        return result;
+      });
+      const baseById = new Map(rates.map((member) => [member.staff_id, member.base_salary]));
+      return roster.map((member) => {
+        const salary = baseById.get(member.id);
+        if (salary === undefined) throw new Error("Could not load current staff salary rates");
+        return { ...member, base_salary: salary };
+      });
+    },
   });
 }
 
-export function useStaffSalaryRates() {
+export function useStaffSalaryRates(enabled = true) {
   return useQuery({
     queryKey: ["staff-salary-rates"],
+    enabled,
     queryFn: async () => {
       try {
         return await pageAll(async (from, to) => {
@@ -94,7 +110,7 @@ async function fetchStaffAdvances(start: string, end: string) {
   }
 }
 
-export function usePayrollMonth(month: string) {
+export function usePayrollMonth(month: string, includeAttendance = true) {
   const { start, end } = monthRange(month);
   return useQuery({
     queryKey: ["salary", month],
@@ -110,7 +126,7 @@ export function usePayrollMonth(month: string) {
           if (result.error) throw result.error;
           return result;
         }),
-        pageAll(async (from, to) => {
+        includeAttendance ? pageAll(async (from, to) => {
           const result = await supabase
             .from("attendance")
             .select("staff_id,status")
@@ -120,7 +136,7 @@ export function usePayrollMonth(month: string) {
             .range(from, to);
           if (result.error) throw result.error;
           return result;
-        }),
+        }) : null,
         fetchStaffAdvances(start, end),
       ]);
       return { salaries, attendance, advances };
@@ -132,7 +148,7 @@ export function usePayrollMonth(month: string) {
 export function salaryRateForMonth(staff: StaffProfile, month: string, rates: StaffSalaryRate[]) {
   return (
     rates.find((rate) => rate.staff_id === staff.id && rate.effective_month <= month)?.amount ??
-    staff.base_salary
+    staff.base_salary ?? 0
   );
 }
 

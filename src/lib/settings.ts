@@ -19,8 +19,8 @@ export async function fetchSettings(): Promise<AppSettings> {
   for (const r of data ?? []) o[r.key] = r.value;
   return { ...DEFAULTS, ...o } as AppSettings;
 }
-export function useAppSettings() {
-  return useQuery({ queryKey: ["app-settings"], staleTime: 60_000, queryFn: fetchSettings });
+export function useAppSettings(enabled = true) {
+  return useQuery({ queryKey: ["app-settings"], staleTime: 60_000, queryFn: fetchSettings, enabled });
 }
 export function useSaveSettings() {
   const qc = useQueryClient();

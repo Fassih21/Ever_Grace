@@ -7,6 +7,7 @@ import { StaffTeam } from "@/components/staff-team";
 import { todayPK } from "@/lib/format";
 import { buildSalarySlipPdf, type SalarySlip } from "@/lib/salary-slip";
 import type { SalaryEntry, StaffProfile } from "@/lib/staff-payroll";
+import type { Me } from "@/lib/permissions";
 
 const mock = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), download: vi.fn(), print: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: mock.from, rpc: mock.rpc } }));
@@ -47,12 +48,14 @@ const paid: SalaryEntry = {
   updated_at: "2025-05-31",
 };
 const rate = { staff_id: staff.id, effective_month: "2025-05-01", amount: 60000 };
+const owner: Me = { id: "owner", name: "Owner", role: "owner", revision: 0, permissions: [] };
 
 function queries() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   client.setQueryData(["staff"], [staff]);
+  client.setQueryData(["staff", "with-salary"], [staff]);
   client.setQueryData(["staff-salary-rates"], [rate]);
   client.setQueryData(["salary", todayPK().slice(0, 7)], {
     salaries: [],
@@ -87,7 +90,7 @@ it("downloads and prints a paid month's saved amounts after a rate change", asyn
   client.setQueryData(["salary", "2025-05"], { salaries: [paid], attendance: [], advances: [] });
   render(
     <QueryClientProvider client={client}>
-      <StaffSalary owner />
+      <StaffSalary canCreate canEdit showAttendance />
     </QueryClientProvider>,
   );
 
@@ -128,7 +131,7 @@ it("uses the effective rate and dated advances on a draft and records a new adva
   });
   render(
     <QueryClientProvider client={client}>
-      <StaffSalary owner={false} />
+      <StaffSalary canCreate canEdit={false} showAttendance />
     </QueryClientProvider>,
   );
 
@@ -157,7 +160,7 @@ it("uses the effective rate and dated advances on a draft and records a new adva
 it("cancels unsaved staff edits and submits the selected effective month", async () => {
   render(
     <QueryClientProvider client={queries()}>
-      <StaffTeam />
+      <StaffTeam access={owner} />
     </QueryClientProvider>,
   );
 
@@ -201,7 +204,7 @@ it("confirms a staff deletion and offers a separately confirmed deactivation whe
   select.mockReturnValue({ single: async () => ({ error: null }) });
   render(
     <QueryClientProvider client={queries()}>
-      <StaffTeam />
+      <StaffTeam access={owner} />
     </QueryClientProvider>,
   );
 
@@ -225,7 +228,7 @@ it("confirms a staff deletion and offers a separately confirmed deactivation whe
 it("requires confirmation when saving a staff edit with Active switched off", async () => {
   render(
     <QueryClientProvider client={queries()}>
-      <StaffTeam />
+      <StaffTeam access={owner} />
     </QueryClientProvider>,
   );
   click("Edit Sara Khan");

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { usePermission } from "@/components/clinic-access";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -25,6 +26,7 @@ export function InvoiceDialog({ target, onClose }: { target: InvoiceTarget | nul
 
 function Inner({ target }: { target: InvoiceTarget }) {
   const { patientId, date, appointmentId } = target;
+  const canCreate = usePermission("invoices.create");
   const [off, setOff] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const hideDiscount = (useAppSettings().data ?? DEFAULTS).invoice_hide_discount;
@@ -32,7 +34,7 @@ function Inner({ target }: { target: InvoiceTarget }) {
     queryKey: ["invoice-src", patientId, date, appointmentId],
     queryFn: async () => {
       const invoice = appointmentId ? await findVisitInvoice(appointmentId) : null;
-      if (invoice) return { invoice, visitData: null };
+      if (invoice || !canCreate) return { invoice, visitData: null };
       const [p, a, sv, sl] = await Promise.all([
         supabase.from("patients").select("name,phone,gender").eq("id", patientId).maybeSingle(),
         supabase.from("appointment_balance").select("*").eq("patient_id", patientId).eq("appt_date", date).eq("status", "completed").not("start_slot", "is", null).order("start_slot"),
@@ -103,7 +105,7 @@ function Inner({ target }: { target: InvoiceTarget }) {
 
   if (q.isLoading) return <Skeleton className="h-40" />;
   if (q.isError) return <p role="alert" className="text-sm text-destructive">Could not load the invoice.</p>;
-  if (!saved && !d?.a.length) return <p className="text-sm text-muted-foreground">No completed services for this patient on this date.</p>;
+  if (!saved && !d?.a.length) return <p className="text-sm text-muted-foreground">{canCreate ? "No completed services for this patient on this date." : "No saved invoice for this visit."}</p>;
   const disabled = busy || (!saved && !rows.length);
   return (
     <div className="space-y-4">

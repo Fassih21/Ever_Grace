@@ -10,14 +10,15 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Link } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Clock, FileText, KeyRound, SlidersHorizontal, Sparkles, UserCog, Users as UsersIcon, Wallet } from "lucide-react";
-import { OwnerOnly } from "@/components/owner-only";
-import { createManager, setUserActive } from "@/lib/users.functions";
+import { ClinicUsers } from "@/components/clinic-users";
+import { useClinicAccess, usePermission } from "@/components/clinic-access";
+import { isClinicPageAllowed } from "@/lib/permissions";
 import { fmtTime } from "@/lib/format";
 import { DEFAULTS, useAppSettings, useSaveSettings, type AppSettings } from "@/lib/settings";
 
 export const Route = createFileRoute("/_app/settings")({
   head: () => ({ meta: [{ title: "Settings · Evergrace Clinic" }] }),
-  component: () => <OwnerOnly><Settings /></OwnerOnly>,
+  component: Settings,
 });
 
 const box = "flex flex-wrap items-center gap-3 border-b px-4 py-3 last:border-b-0";
@@ -26,7 +27,7 @@ const lbl = "text-xs text-muted-foreground";
 const SECTIONS = [
   { k: "services", t: "Services", d: "Treatments, prices and default slots", i: Sparkles },
   { k: "slots", t: "Slots", d: "Clinic timings and breaks", i: Clock },
-  { k: "users", t: "Users", d: "Managers and access", i: UserCog },
+  { k: "users", t: "Users", d: "Accounts, roles and permissions", i: UserCog },
   { k: "invoice", t: "Invoice", d: "Clinic name, address, footer, discount", i: FileText },
   { k: "display", t: "Display", d: "Pending page and menu items", i: SlidersHorizontal },
   { k: "password", t: "Password", d: "Change your account password", i: KeyRound },
@@ -39,7 +40,10 @@ const row = "flex w-full items-center gap-3 border-b px-4 py-4 text-left last:bo
 
 function Settings() {
   const [view, setView] = useState<string | null>(null);
-  const sec = SECTIONS.find((x) => x.k === view);
+  const access = useClinicAccess();
+  const sections = SECTIONS.filter((x) => x.k !== "users" || access.role === "owner");
+  const links = LINKS.filter((x) => isClinicPageAllowed(access, x.to));
+  const sec = sections.find((x) => x.k === view);
   if (sec) {
     return (
       <div>
@@ -48,7 +52,7 @@ function Settings() {
         <p className="text-sm text-muted-foreground">{sec.d}</p>
         {view === "services" && <Services />}
         {view === "slots" && <Slots />}
-        {view === "users" && <Users />}
+        {view === "users" && <ClinicUsers />}
         {view === "invoice" && <InvoiceSettings />}
         {view === "display" && <DisplaySettings />}
         {view === "password" && <PasswordSettings />}
@@ -67,11 +71,11 @@ function Settings() {
       <h1 className="serif text-2xl md:text-3xl">Settings</h1>
       <p className="mb-5 text-sm text-muted-foreground">Manage your clinic.</p>
       <div className="overflow-hidden rounded-2xl border bg-card">
-        {SECTIONS.map((x) => <button key={x.k} className={row} onClick={() => setView(x.k)}>{inner(x)}</button>)}
+        {sections.map((x) => <button key={x.k} className={row} onClick={() => setView(x.k)}>{inner(x)}</button>)}
       </div>
-      <div className="mt-4 overflow-hidden rounded-2xl border bg-card">
-        {LINKS.map((x) => <Link key={x.to} to={x.to} className={row}>{inner(x)}</Link>)}
-      </div>
+      {links.length > 0 && <div className="mt-4 overflow-hidden rounded-2xl border bg-card">
+        {links.map((x) => <Link key={x.to} to={x.to} className={row}>{inner(x)}</Link>)}
+      </div>}
     </div>
   );
 }
@@ -85,6 +89,8 @@ function useSave(table: "services" | "slots") {
 }
 
 function Services() {
+  const canCreate = usePermission("settings.create");
+  const canEdit = usePermission("settings.edit");
   const { done, fail } = useSave("services");
   const q = useQuery({ queryKey: ["services-all"], queryFn: async () => (await supabase.from("services").select("*").order("name")).data ?? [] });
   const [n, setN] = useState({ name: "", price: "", slots: "1" });
@@ -93,8 +99,10 @@ function Services() {
     <div className="mt-4">
     <Input className="mb-3" placeholder="Search service…" value={find} onChange={(e) => setFind(e.target.value)} />
     <div className="overflow-hidden rounded-2xl border bg-card">
-      {(q.data ?? []).filter((s) => s.name.toLowerCase().includes(find.toLowerCase())).map((s) => <ServiceRow key={s.id + s.updated_at} s={s} onDone={done} onFail={fail} />)}
-      <div className={box + " bg-[#f7f9f8]"}>
+      {(q.data ?? []).filter((s) => s.name.toLowerCase().includes(find.toLowerCase())).map((s) => canEdit
+        ? <ServiceRow key={s.id + s.updated_at} s={s} onDone={done} onFail={fail} />
+        : <div key={s.id} className={box}><strong className="flex-1">{s.name}</strong><span>Rs {s.default_price}</span><span>{s.default_slots} slot(s)</span><span>{s.active ? "Active" : "Inactive"}</span></div>)}
+      {canCreate && <div className={box + " bg-[#f7f9f8]"}>
         <div className="min-w-[160px] flex-1"><div className={lbl}>New service</div><Input value={n.name} onChange={(e) => setN({ ...n, name: e.target.value })} placeholder="e.g. Microneedling" /></div>
         <div className="w-28"><div className={lbl}>Price (Rs)</div><Input inputMode="numeric" value={n.price} onChange={(e) => setN({ ...n, price: e.target.value.replace(/\D/g, "") })} /></div>
         <div className="w-24"><div className={lbl}>Slots</div><Input inputMode="numeric" value={n.slots} onChange={(e) => setN({ ...n, slots: e.target.value.replace(/\D/g, "") })} /></div>
@@ -103,7 +111,7 @@ function Services() {
           if (error) { fail(error); return; }
           setN({ name: "", price: "", slots: "1" }); done();
         }}>Add</Button>
-      </div>
+      </div>}
     </div>
     </div>
   );
@@ -157,6 +165,8 @@ function ServiceRow({ s, onDone, onFail }: { s: Tables<"services">; onDone: () =
 }
 
 function Slots() {
+  const canCreate = usePermission("settings.create");
+  const canEdit = usePermission("settings.edit");
   const { done, fail } = useSave("slots");
   const q = useQuery({ queryKey: ["slots-all"], queryFn: async () => (await supabase.from("slots").select("*").order("sort_order")).data ?? [] });
   const [n, setN] = useState({ s: "", e: "" });
@@ -164,10 +174,12 @@ function Slots() {
   const lab = (s: string, e: string) => `${fmtTime(s)} – ${fmtTime(e)}`;
   return (
     <div className="mt-4">
-      <p className="mb-3 text-sm text-muted-foreground">Changing a slot updates the time shown on bookings that use it. Only back-to-back slots can be joined into a longer booking.</p>
+      {canEdit && <p className="mb-3 text-sm text-muted-foreground">Changing a slot updates the time shown on bookings that use it. Only back-to-back slots can be joined into a longer booking.</p>}
       <div className="overflow-hidden rounded-2xl border bg-card">
-        {(q.data ?? []).map((s) => <SlotRow key={s.id + s.updated_at} s={s} lab={lab} onDone={done} onFail={fail} />)}
-        <div className={box + " bg-[#f7f9f8]"}>
+        {(q.data ?? []).map((s) => canEdit
+          ? <SlotRow key={s.id + s.updated_at} s={s} lab={lab} onDone={done} onFail={fail} />
+          : <div key={s.id} className={box}><strong className="flex-1">{lab(s.start_time, s.end_time)}</strong><span>{s.active ? "Active" : "Inactive"}</span></div>)}
+        {canCreate && <div className={box + " bg-[#f7f9f8]"}>
           <div><div className={lbl}>New slot start</div><Input type="time" value={n.s} onChange={(e) => setN({ ...n, s: e.target.value })} /></div>
           <div><div className={lbl}>End</div><Input type="time" value={n.e} onChange={(e) => setN({ ...n, e: e.target.value })} /></div>
           <Button className="self-end" disabled={!n.s || !n.e || n.e <= n.s} onClick={async () => {
@@ -175,7 +187,7 @@ function Slots() {
             if (error) { fail(error); return; }
             setN({ s: "", e: "" }); done();
           }}>Add slot</Button>
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -227,44 +239,6 @@ function SlotRow({ s, lab, onDone, onFail }: { s: Tables<"slots">; lab: (a: stri
   );
 }
 
-function Users() {
-  const qc = useQueryClient();
-  const q = useQuery({
-    queryKey: ["users"],
-    queryFn: async () => {
-      const [p, r] = await Promise.all([supabase.from("profiles").select("id,full_name,is_active").order("full_name"), supabase.from("user_roles").select("user_id,role")]);
-      return (p.data ?? []).map((u) => ({ ...u, role: r.data?.some((x) => x.user_id === u.id && x.role === "owner") ? "owner" : "manager" }));
-    },
-  });
-  const [f, setF] = useState({ name: "", email: "", password: "" });
-  const add = useMutation({
-    mutationFn: () => createManager({ data: { fullName: f.name, email: f.email, password: f.password } }),
-    onSuccess: () => { toast.success("Manager added"); setF({ name: "", email: "", password: "" }); qc.invalidateQueries({ queryKey: ["users"] }); },
-    onError: (e: Error) => toast.error(e.message),
-  });
-  const toggle = useMutation({
-    mutationFn: (v: { userId: string; active: boolean }) => setUserActive({ data: v }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["users"] }),
-    onError: (e: Error) => toast.error(e.message),
-  });
-  return (
-    <div className="mt-4 overflow-hidden rounded-2xl border bg-card">
-      {(q.data ?? []).map((u) => (
-        <div key={u.id} className={box}>
-          <div className="min-w-0 flex-1"><div className="font-semibold">{u.full_name}</div><div className="text-xs capitalize text-muted-foreground">{u.role}</div></div>
-          {u.role !== "owner" && <div className="flex items-center gap-2 text-sm"><Switch checked={u.is_active} onCheckedChange={(a) => toggle.mutate({ userId: u.id, active: a })} />{u.is_active ? "Active" : "Inactive"}</div>}
-        </div>
-      ))}
-      <div className={box + " bg-[#f7f9f8]"}>
-        <div className="min-w-[150px] flex-1"><div className={lbl}>New manager name</div><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
-        <div className="min-w-[180px] flex-1"><div className={lbl}>Email</div><Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></div>
-        <div className="min-w-[150px] flex-1"><div className={lbl}>Password (8+)</div><Input type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>
-        <Button className="self-end" disabled={!f.name.trim() || !f.email.includes("@") || f.password.length < 8 || add.isPending} onClick={() => add.mutate()}>Add manager</Button>
-      </div>
-    </div>
-  );
-}
-
 const INVOICE_FIELDS = [
   ["clinic_name", "Clinic name"],
   ["clinic_address", "Address"],
@@ -274,6 +248,7 @@ const INVOICE_FIELDS = [
 type InvoiceOptions = Pick<AppSettings, (typeof INVOICE_FIELDS)[number][0] | "invoice_hide_discount">;
 
 function InvoiceSettings() {
+  const canEdit = usePermission("settings.edit");
   const cfg = useAppSettings().data ?? DEFAULTS;
   const saveSettings = useSaveSettings();
   const [edits, setEdits] = useState<Partial<InvoiceOptions>>({});
@@ -292,39 +267,40 @@ function InvoiceSettings() {
   return (
     <form className="mt-4 max-w-xl space-y-3 rounded-2xl border bg-card p-4" onSubmit={(event) => {
       event.preventDefault();
-      if (changed && !save.isPending) save.mutate(edits);
+      if (canEdit && changed && !save.isPending) save.mutate(edits);
     }}>
       {INVOICE_FIELDS.map(([key, label]) => (
         <label key={key} className="block">
           <span className={lbl}>{label}</span>
-          <Input value={edits[key] ?? cfg[key]} disabled={save.isPending} onChange={(e) => setEdits({ ...edits, [key]: e.target.value })} />
+          <Input value={edits[key] ?? cfg[key]} readOnly={!canEdit} disabled={save.isPending} onChange={(e) => setEdits({ ...edits, [key]: e.target.value })} />
         </label>
       ))}
       <label className="flex items-center justify-between gap-3 py-1 text-sm">
         Hide discount on invoice by default
-        <Switch checked={edits.invoice_hide_discount ?? cfg.invoice_hide_discount} disabled={save.isPending}
+        <Switch checked={edits.invoice_hide_discount ?? cfg.invoice_hide_discount} disabled={!canEdit || save.isPending}
           onCheckedChange={(hide) => setEdits({ ...edits, invoice_hide_discount: hide })} />
       </label>
-      <div className="flex gap-2">
+      {canEdit && <div className="flex gap-2">
         <Button type="submit" disabled={!changed || save.isPending}>{save.isPending ? "Saving…" : "Save"}</Button>
         {changed && <Button type="button" variant="outline" disabled={save.isPending} onClick={() => setEdits({})}>Cancel</Button>}
-      </div>
+      </div>}
     </form>
   );
 }
 
 const MENU = [["/dashboard", "Dashboard"], ["/patients", "Patients"], ["/expenses", "Expenses"], ["/staff", "Staff"]] as const;
 function DisplaySettings() {
+  const canEdit = usePermission("settings.edit");
   const cfg = useAppSettings().data ?? DEFAULTS;
   const save = useSaveSettings();
   const done = (p: Promise<void>) => p.then(() => toast.success("Saved"), (e: Error) => toast.error(e.message));
   return (
     <div className="mt-4 max-w-xl overflow-hidden rounded-2xl border bg-card">
       <div className={box}><span className="flex-1 text-sm">Show patient names on Pending</span>
-        <Switch checked={cfg.pending_show_names} onCheckedChange={(c) => done(save({ pending_show_names: c }))} /></div>
+        <Switch disabled={!canEdit} checked={cfg.pending_show_names} onCheckedChange={(c) => done(save({ pending_show_names: c }))} /></div>
       {MENU.map(([to, name]) => (
         <div key={to} className={box}><span className="flex-1 text-sm">Show {name} in menu</span>
-          <Switch checked={!cfg.hidden_nav.includes(to)} onCheckedChange={(c) => done(save({ hidden_nav: c ? cfg.hidden_nav.filter((x) => x !== to) : [...cfg.hidden_nav, to] }))} /></div>
+          <Switch disabled={!canEdit} checked={!cfg.hidden_nav.includes(to)} onCheckedChange={(c) => done(save({ hidden_nav: c ? cfg.hidden_nav.filter((x) => x !== to) : [...cfg.hidden_nav, to] }))} /></div>
       ))}
     </div>
   );

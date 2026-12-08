@@ -36,11 +36,15 @@ import {
 const labelStyle = "text-xs text-muted-foreground";
 const dateFormat = { day: "numeric", month: "short", year: "numeric" } as const;
 
-export function StaffSalary({ owner }: { owner: boolean }) {
+export function StaffSalary({ canCreate, canEdit, showAttendance }: {
+  canCreate: boolean;
+  canEdit: boolean;
+  showAttendance: boolean;
+}) {
   const [month, setMonth] = useState(() => todayPK().slice(0, 7));
-  const staff = useStaff();
+  const staff = useStaff(true);
   const rates = useStaffSalaryRates();
-  const payroll = usePayrollMonth(month);
+  const payroll = usePayrollMonth(month, showAttendance);
   const { start, end } = monthRange(month);
   const data = payroll.data;
   const monthlyRates = rates.data;
@@ -72,11 +76,11 @@ export function StaffSalary({ owner }: { owner: boolean }) {
             const advances =
               data.advances?.filter((advance) => advance.staff_id === member.id) ?? [];
             const base = entry?.base ?? salaryRateForMonth(member, start, monthlyRates ?? []);
-            const lost = data.attendance.reduce((days, record) => {
+            const lost = data.attendance?.reduce((days, record) => {
               if (record.staff_id !== member.id) return days;
               if (record.status === "absent") return days + 1;
               return record.status === "half_day" ? days + 0.5 : days;
-            }, 0);
+            }, 0) ?? null;
             return (
               <SalaryRow
                 key={`${member.id}-${month}`}
@@ -88,7 +92,8 @@ export function StaffSalary({ owner }: { owner: boolean }) {
                 lost={lost}
                 advances={advances}
                 upgraded={upgraded}
-                owner={owner}
+                canCreate={canCreate}
+                canEdit={canEdit}
               />
             );
           })}
@@ -107,26 +112,29 @@ function SalaryRow({
   lost,
   advances,
   upgraded,
-  owner,
+  canCreate,
+  canEdit,
 }: {
   staff: StaffProfile;
   entry: SalaryEntry | undefined;
   start: string;
   end: string;
   base: number;
-  lost: number;
+  lost: number | null;
   advances: StaffAdvance[];
   upgraded: boolean;
-  owner: boolean;
+  canCreate: boolean;
+  canEdit: boolean;
 }) {
   const client = useQueryClient();
   const [deductionInput, setDeductionInput] = useState<string | null>(null);
   const [advanceInput, setAdvanceInput] = useState("0");
   const [exporting, setExporting] = useState<"print" | "download" | null>(null);
-  const deducted = deductionInput ?? String(Math.round((base / 30) * lost));
+  const deducted = deductionInput ?? String(Math.round((base / 30) * (lost ?? 0)));
   const recordedAdvance = advances.reduce((total, advance) => total + advance.amount, 0);
   const paid = entry?.status === "paid";
-  const canCreate = staff.active || advances.length > 0;
+  const canCreateEntry = canCreate && (staff.active || advances.length > 0);
+  const canRecord = canCreate && !paid && (canCreateEntry || !!entry);
   const amounts = salaryAmounts(
     entry,
     base,
@@ -186,7 +194,7 @@ function SalaryRow({
             {[
               staff.designation,
               staff.active ? null : "Inactive",
-              `${lost} day${lost === 1 ? "" : "s"} lost`,
+              lost === null ? null : `${lost} day${lost === 1 ? "" : "s"} lost`,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -212,7 +220,7 @@ function SalaryRow({
           <div className="mt-1 font-semibold">{formatPayrollMoney(amounts.base)}</div>
         </div>
         <div>
-          {entry ? (
+          {entry || !canCreateEntry ? (
             <>
               <div className={labelStyle}>Deductions</div>
               <div className="mt-1 font-semibold">{formatPayrollMoney(amounts.deductions)}</div>
@@ -233,7 +241,7 @@ function SalaryRow({
           )}
         </div>
         <div>
-          {upgraded || entry ? (
+          {upgraded || entry || !canCreateEntry ? (
             <>
               <div className={labelStyle}>Advance deducted</div>
               <div className="mt-1 font-semibold">{formatPayrollMoney(amounts.advance)}</div>
@@ -279,18 +287,18 @@ function SalaryRow({
         >
           <Printer aria-hidden /> {exporting === "print" ? "Preparing print…" : "Print"}
         </Button>
-        {upgraded && (paid ? amounts.advance > 0 : canCreate || entry) && (
+        {upgraded && (canRecord || advances.length > 0 || amounts.advance > 0) && (
           <AdvanceDialog
             staff={staff}
             start={start}
             end={end}
             advances={advances}
             legacyAmount={Math.max(amounts.advance - recordedAdvance, 0)}
-            paid={paid}
+            canRecord={canRecord}
             disabled={saving}
           />
         )}
-        {!entry && canCreate && (
+        {!entry && canCreateEntry && (
           <Button
             type="button"
             size="sm"
@@ -301,7 +309,7 @@ function SalaryRow({
             Create entry
           </Button>
         )}
-        {entry?.status === "pending" && owner && (
+        {entry?.status === "pending" && canEdit && (
           <Button
             type="button"
             size="sm"
@@ -323,7 +331,7 @@ function AdvanceDialog({
   end,
   advances,
   legacyAmount,
-  paid,
+  canRecord,
   disabled,
 }: {
   staff: StaffProfile;
@@ -331,7 +339,7 @@ function AdvanceDialog({
   end: string;
   advances: StaffAdvance[];
   legacyAmount: number;
-  paid: boolean;
+  canRecord: boolean;
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -339,13 +347,13 @@ function AdvanceDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button type="button" size="sm" variant="outline" disabled={disabled}>
-          {paid ? "View advances" : "Record advance"}
+          {canRecord ? "Record advance" : "View advances"}
         </Button>
       </DialogTrigger>
       {open && (
         <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{paid ? "Salary advances" : "Record salary advance"}</DialogTitle>
+            <DialogTitle>{canRecord ? "Record salary advance" : "Salary advances"}</DialogTitle>
             <DialogDescription>
               {staff.name} · {fmtDate(start, { month: "long", year: "numeric" })}
             </DialogDescription>
@@ -373,7 +381,7 @@ function AdvanceDialog({
               ))}
             </ul>
           )}
-          {!paid && (
+          {canRecord && (
             <AdvanceForm staffId={staff.id} start={start} end={end} close={() => setOpen(false)} />
           )}
         </DialogContent>

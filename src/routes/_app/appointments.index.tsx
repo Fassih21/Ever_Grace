@@ -4,7 +4,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 import { DayCalendar } from "@/components/day-calendar";
-import { supabase } from "@/integrations/supabase/client";
+import { clinicDb } from "@/lib/clinic-db";
+import { useClinicAccess } from "@/components/clinic-access";
+import { canBookAppointment, canDownloadVisitInvoice, hasPermission } from "@/lib/permissions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -26,6 +28,12 @@ export const Route = createFileRoute("/_app/appointments/")({
 });
 
 function Appointments() {
+  const access = useClinicAccess();
+  const canBook = canBookAppointment(access);
+  const canEdit = hasPermission(access, "appointments.edit");
+  const canCancel = hasPermission(access, "appointments.delete");
+  const canInvoice = canDownloadVisitInvoice(access);
+  const canCreateInvoice = hasPermission(access, "invoices.create");
   const nav = useNavigate();
   const qc = useQueryClient();
   const isMobile = useIsMobile();
@@ -55,8 +63,9 @@ function Appointments() {
   };
   const setStatus = useMutation({
     mutationFn: async (v: { id: string; status: "completed" | "cancelled"; reason?: string }) => {
-      const { error } = await supabase
-        .from("appointments").update({ status: v.status, cancel_reason: v.reason || null }).eq("id", v.id);
+      const { error } = await clinicDb.rpc("clinic_set_appointment_status", {
+        p_appointment_id: v.id, p_status: v.status, p_reason: v.reason?.trim() || null,
+      });
       if (error) throw error;
     },
     onSuccess: () => {
@@ -68,7 +77,7 @@ function Appointments() {
 
   const cancelAppt = rows.find((r) => r.id === cancelId);
   const selSlot = slots.find((s) => s.sort_order === sel);
-  const form = selSlot && (
+  const form = canBook && selSlot ? (
     <BookForm
       key={`${date}-${sel}`}
       date={date}
@@ -82,14 +91,14 @@ function Appointments() {
         refresh();
       }}
     />
-  );
+  ) : null;
 
   return (
     <div>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="serif text-2xl md:text-3xl">Appointments</h1>
-          <p className="text-sm text-muted-foreground">Pick a slot, choose the service, save. Cancelled slots open up again.</p>
+          {canBook && <p className="text-sm text-muted-foreground">Pick a free slot to book a visit.</p>}
         </div>
         <div className="flex items-center gap-2">
           <Button variant="outline" size="icon" onClick={() => setDate(addDays(date, -1))}><ChevronLeft /></Button>
@@ -105,9 +114,11 @@ function Appointments() {
         <DayCalendar value={date} onSelect={(d) => { setDate(d); setSel(null); }} />
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_380px]">
+      <div className={cn("grid gap-5", canBook && "lg:grid-cols-[1fr_380px]")}>
         <div className="self-start overflow-hidden rounded-2xl border bg-card">
-          {day.isLoading || !slots.length ? (
+          {day.isError ? (
+            <p role="alert" className="p-5 text-sm text-destructive">Could not load the schedule.</p>
+          ) : day.isLoading || !slots.length ? (
             <div className="space-y-3 p-5">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-14" />)}</div>
           ) : (
             slots.map((s) => {
@@ -135,7 +146,7 @@ function Appointments() {
                           {label(a.id, a.service_id)}{a.slots_count! > 1 ? ` · ${a.slots_count} slots` : ""}
                         </div>
                       </div>
-                      <div className="text-right text-sm">
+                      {a.total_amount !== null && <div className="text-right text-sm">
                         {invoiced || a.total_amount! > 0 ? (
                           <>
                             <div className="font-semibold">{money(a.total_amount!)}</div>
@@ -143,12 +154,12 @@ function Appointments() {
                             {a.balance ? <div className="whitespace-nowrap text-[#b4443a]">Pending {money(a.balance)}</div> : <div className="text-[#2f7d6b]">Paid in full</div>}
                           </>
                         ) : <div className="text-xs text-muted-foreground">Price not set</div>}
-                      </div>
-                      {(invoiced || a.status === "completed") && <Button size="sm" variant="outline" onClick={() => setInv({ patientId: a.patient_id!, date: a.appt_date!, appointmentId: a.id! })}>Invoice</Button>}
-                      {a.status === "booked" && (
+                      </div>}
+                      {canInvoice && (invoiced || (canCreateInvoice && a.status === "completed")) && <Button size="sm" variant="outline" onClick={() => setInv({ patientId: a.patient_id!, date: a.appt_date!, appointmentId: a.id! })}>Invoice</Button>}
+                      {a.status === "booked" && (canEdit || canCancel) && (
                         <div className="flex gap-2">
-                          <Button size="sm" variant="outline" onClick={() => setStatus.mutate({ id: a.id!, status: "completed" })}>Mark completed</Button>
-                          <Button size="sm" variant="outline" className="border-[#e9b8b0] text-[#b4443a]" onClick={() => { setReason(""); setCancelId(a.id!); }}>Cancel</Button>
+                          {canEdit && <Button size="sm" variant="outline" onClick={() => setStatus.mutate({ id: a.id!, status: "completed" })}>Mark completed</Button>}
+                          {canCancel && <Button size="sm" variant="outline" className="border-[#e9b8b0] text-[#b4443a]" onClick={() => { setReason(""); setCancelId(a.id!); }}>Cancel</Button>}
                         </div>
                       )}
                     </>
@@ -157,7 +168,7 @@ function Appointments() {
                       <div className="min-w-0 flex-1 text-sm text-muted-foreground">
                         {sel === s.sort_order ? "Selected for booking" : "Open slot"}
                       </div>
-                      {!past && <Button size="sm" onClick={() => setSel(s.sort_order)}>Book</Button>}
+                      {canBook && !past && <Button size="sm" onClick={() => setSel(s.sort_order)}>Book</Button>}
                     </>
                   )}
                 </div>
@@ -188,7 +199,7 @@ function Appointments() {
             })
           )}
         </div>
-        {!isMobile && (
+        {canBook && !isMobile && (
           <div className="self-start rounded-2xl border bg-card p-5">
             {form ?? <p className="py-10 text-center text-sm text-muted-foreground">{past ? "Past dates can only be viewed." : "Select a free slot to book."}</p>}
           </div>
@@ -208,7 +219,7 @@ function Appointments() {
             <AlertDialogTitle>Cancel this booking?</AlertDialogTitle>
             <AlertDialogDescription>
               The slot becomes free. The record stays in history.
-              {(cancelAppt?.paid_total ?? 0) > 0 && ` ${money(cancelAppt!.paid_total!)} was already paid on this booking. If it is refunded, the owner must void that payment from the patient page.`}
+              {(cancelAppt?.paid_total ?? 0) > 0 && ` ${money(cancelAppt!.paid_total!)} was already paid on this booking. If it is refunded, a user with permission to void payments can update the ledger.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <Input placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />

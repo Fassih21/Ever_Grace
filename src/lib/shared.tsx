@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { usePermission } from "@/components/clinic-access";
+import { clinicDb, type AppointmentBalance } from "./clinic-db";
 import { cn } from "@/lib/utils";
 
 export type Method = "cash" | "card" | "bank_transfer";
@@ -37,19 +39,50 @@ export function useServices() {
   });
 }
 
-export function useDayAppts(date: string) {
+const scheduleColumns = "id,patient_id,service_id,appt_date,start_slot,slots_count,status,cancel_reason,plan_id";
+type ScheduleRow = Pick<AppointmentBalance, "id" | "patient_id" | "service_id" | "appt_date" | "start_slot" | "slots_count" | "status" | "cancel_reason" | "plan_id">;
+
+export function appointmentQuery(billing: boolean) {
+  return billing
+    ? clinicDb.from("appointment_balance").select("*")
+    : clinicDb.from("appointments").select(scheduleColumns);
+}
+
+export function appointmentDisplay(row: ScheduleRow | AppointmentBalance) {
+  return "total_amount" in row ? row : {
+    ...row,
+    total_amount: null, discount_amount: null, paid_total: null, balance: null, has_invoice: null,
+  };
+}
+
+function useSchedule(date: string, cancelled: boolean, enabled = true) {
+  const allowed = usePermission("appointments.view");
+  const billing = usePermission("billing.view");
+  const patients = usePermission("patients.view");
   return useQuery({
-    queryKey: ["appts", date],
+    queryKey: ["appts", cancelled ? "cancelled" : "scheduled", date],
+    enabled: allowed && enabled,
     queryFn: async () => {
-      const { data: rows } = await supabase
-        .from("appointment_balance").select("*").eq("appt_date", date)
-        .filter("status", "in", "(booked,completed,on_hold)").not("start_slot", "is", null);
-      const ids = [...new Set((rows ?? []).map((r) => r.patient_id!))];
-      const { data: pts } = ids.length ? await supabase.from("patients").select("id,name,phone").in("id", ids) : { data: [] };
-      const m = new Map((pts ?? []).map((p) => [p.id, p]));
-      return (rows ?? []).map((r) => ({ ...r, patient: m.get(r.patient_id!)?.name ?? "—", phone: m.get(r.patient_id!)?.phone ?? "" }));
+      const query = appointmentQuery(billing).eq("appt_date", date).not("start_slot", "is", null);
+      const { data, error } = await query.in("status", cancelled ? ["cancelled"] : ["booked", "completed", "on_hold"]).order("start_slot");
+      if (error) throw error;
+      const ids = [...new Set(data.flatMap((row) => row.patient_id ? [row.patient_id] : []))];
+      const pts = patients ? await fetchByIds(ids, (chunk) => supabase.from("patients").select("id,name,phone").in("id", chunk)) : [];
+      const byId = new Map(pts.map((p) => [p.id, p]));
+      return data.map((item) => {
+        const patient = item.patient_id ? byId.get(item.patient_id) : undefined;
+        return { ...appointmentDisplay(item), patient: patient?.name ?? "Patient", phone: patient?.phone ?? "" };
+      });
     },
   });
+}
+
+export function useDayAppts(date: string, enabled = true) {
+  return useSchedule(date, false, enabled);
+}
+
+export function useCancelled(date: string) {
+  return useSchedule(date, true);
 }
 
 type Slot = { sort_order: number; start_time: string; end_time: string };
@@ -66,19 +99,21 @@ export function calcMaxDur(slots: Slot[], rows: Row[], start: number) {
   return n;
 }
 
-export async function fetchByIds<T>(ids: string[], mk: (chunk: string[]) => PromiseLike<{ data: T[] | null }>) {
+export async function fetchByIds<T>(ids: string[], mk: (chunk: string[]) => PromiseLike<{ data: T[] | null; error?: unknown }>) {
   const out: T[] = [];
   for (let i = 0; i < ids.length; i += 100) {
-    const { data } = await mk(ids.slice(i, i + 100));
+    const { data, error } = await mk(ids.slice(i, i + 100));
+    if (error) throw error;
     out.push(...(data ?? []));
   }
   return out;
 }
 
-export async function pageAll<T>(mk: (from: number, to: number) => PromiseLike<{ data: T[] | null }>) {
+export async function pageAll<T>(mk: (from: number, to: number) => PromiseLike<{ data: T[] | null; error?: unknown }>) {
   const out: T[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data } = await mk(from, from + 999);
+    const { data, error } = await mk(from, from + 999);
+    if (error) throw error;
     out.push(...(data ?? []));
     if (!data || data.length < 1000) return out;
   }
@@ -103,11 +138,13 @@ export function fetchPendingAppointments() {
 
 // extra services per appointment (first service stays in appointments.service_id)
 export function useExtras() {
+  const canView = usePermission("appointments.view");
   return useQuery({
     queryKey: ["appt-extras"],
+    enabled: canView,
     queryFn: async () => {
-      const { data } = await (supabase as any).from("appointments").select("id,extra_service_ids").neq("extra_service_ids", "{}");
-      return new Map<string, string[]>((data ?? []).map((r: { id: string; extra_service_ids: string[] }) => [r.id, r.extra_service_ids]));
+      const { data } = await clinicDb.from("appointments").select("id,extra_service_ids").not("extra_service_ids", "eq", "{}");
+      return new Map((data ?? []).map((row) => [row.id, row.extra_service_ids ?? []]));
     },
   });
 }
@@ -116,16 +153,4 @@ export function useSvcLabel() {
   const ex = useExtras().data;
   return (apptId: string | null, sid: string | null) =>
     [sid, ...((apptId && ex?.get(apptId)) || [])].map((i) => services.find((s) => s.id === i)?.name).filter(Boolean).join(" + ");
-}
-
-export function useCancelled(date: string) {
-  return useQuery({
-    queryKey: ["appts", "cancelled", date],
-    queryFn: async () => {
-      const { data: rows } = await supabase.from("appointment_balance").select("id,patient_id,service_id,start_slot,slots_count,total_amount,discount_amount").eq("appt_date", date).eq("status", "cancelled").order("start_slot");
-      const ids = [...new Set((rows ?? []).map((r) => r.patient_id!))];
-      const { data: pts } = ids.length ? await supabase.from("patients").select("id,name").in("id", ids) : { data: [] };
-      return (rows ?? []).map((r) => ({ ...r, patient: (pts ?? []).find((p) => p.id === r.patient_id)?.name ?? "—" }));
-    },
-  });
 }
