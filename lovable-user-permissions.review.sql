@@ -59,7 +59,7 @@ declare
   v_routines constant text[] := array[
     'has_role', 'is_active_user', 'create_clinic_profile', 'book_appointment', 'set_appointment_billing',
     'set_appointment_extras', 'set_appointment_stage', 'receive_appointment_payment',
-    'get_or_create_invoice', 'save_visit_invoice', 'update_visit_invoice', 'set_app_settings',
+    'get_or_create_invoice', 'save_walkin_invoice', 'save_visit_invoice', 'update_visit_invoice', 'set_app_settings',
     'save_staff_profile', 'record_staff_advance', 'create_staff_salary', 'mark_staff_salary_paid',
     'delete_clinic_record', 'deactivate_expense'
   ];
@@ -907,6 +907,7 @@ begin
     ('set_appointment_billing',       'billing.edit',         array[5],     1, array['p_appointment_id','p_advance']),
     ('receive_appointment_payment',   'billing.create',       array[3],     1, array['p_appointment_id','p_amount','p_method']),
     ('get_or_create_invoice',         'invoices.create',      array[2],     1, array['p_patient_id','p_date']),
+    ('save_walkin_invoice',           'invoices.create',      array[8],     1, array['p_phone','p_name','p_total','p_paid']),
     ('save_visit_invoice',            'invoices.create',      array[11,12], 2, array['p_appointment_id','p_gender','p_paid']),
     ('update_visit_invoice',          'invoices.edit',        array[8],     1, array['p_invoice_id']),
     ('set_app_settings',              'settings.edit',        array[1],     1, array['p_values']),
@@ -926,6 +927,8 @@ begin
         or v_function.proowner <> (select oid from pg_roles where rolname = current_user)
         or not (v_function.pronargs = any(v_rule.arities))
         or not (v_rule.required_args <@ coalesce(v_function.proargnames, array[]::text[]))
+        or (v_rule.function_name = 'save_walkin_invoice' and v_function.oid is distinct from
+          to_regprocedure('public.save_walkin_invoice(text,text,date,jsonb,integer,integer,integer,public.payment_method)'))
         or (v_rule.function_name = 'save_visit_invoice'
           and (v_function.pronargs = 12) is distinct from ('p_description' = any(v_function.proargnames))) then
         raise exception 'Review signature, owner and security mode of %', v_function.oid::regprocedure;
@@ -952,6 +955,10 @@ begin
         when 'get_or_create_invoice' then $gate$
           perform public.clinic_require_permission('billing.view');
           perform public.clinic_require_permission('patients.view');
+        $gate$
+        when 'save_walkin_invoice' then $gate$
+          perform public.clinic_require_permission('patients.create');
+          perform public.clinic_require_permission('billing.create');
         $gate$
         when 'save_visit_invoice' then $gate$
           perform public.clinic_require_permission('billing.view');
@@ -1035,8 +1042,9 @@ begin
       end if;
 
       v_prefix := left(v_function.prosrc, strpos(v_function.prosrc, v_old_guard) - 1);
-      v_prefix := regexp_replace(v_prefix, '--[^\r\n]*', '', 'g');
-      if v_prefix !~* '\mbegin[[:space:]]*$' then
+      -- Ignore ordinary comments and quoted declaration text when locating the outer BEGIN.
+      v_prefix := regexp_replace(v_prefix, $prefix$--[^\r\n]*|/\*(?:[^*]|\*(?!/))*\*/|'(?:[^']|'')*'|"(?:[^"]|"")*"$prefix$, ' ', 'g');
+      if v_prefix !~* '\mbegin[[:space:]]*$' or v_prefix ~* '\mbegin\M.*\mbegin\M' then
         raise exception 'The authorization guard is not the first statement in %', v_function.oid::regprocedure;
       end if;
       v_new_source := replace(v_function.prosrc, v_old_guard, v_permission_sql);
