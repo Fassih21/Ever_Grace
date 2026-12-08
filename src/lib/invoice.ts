@@ -1,4 +1,5 @@
-import { DEFAULTS, fetchSettings } from "./settings";
+import { addClinicPdfHeader, clinicPdf } from "./clinic-pdf";
+import { fetchSettings } from "./settings";
 import { money } from "./format";
 
 export type InvoiceLine = { service: string; qty: number; unitPrice: number; discount?: number };
@@ -15,60 +16,18 @@ export type InvoiceData = {
   hideDiscount?: boolean;
 };
 
-async function loadLogo(): Promise<{ data: string; w: number; h: number } | null> {
-  try {
-    const b = await (await fetch("/logo.png")).blob();
-    const data = await new Promise<string>((r, j) => { const f = new FileReader(); f.onload = () => r(f.result as string); f.onerror = j; f.readAsDataURL(b); });
-    const img = await new Promise<HTMLImageElement>((r, j) => { const i = new Image(); i.onload = () => r(i); i.onerror = j; i.src = data; });
-    return { data, w: img.width, h: img.height };
-  } catch { return null; }
-}
-
 export async function buildInvoicePdf(d: InvoiceData): Promise<Blob> {
   const { jsPDF } = await import("jspdf");
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   type C = [number, number, number];
-  const W = 210, M = 16, R = W - M;
-  const INK: C = [20, 33, 31], MUT: C = [107, 122, 119], JADE: C = [47, 125, 107], RED: C = [180, 68, 58], LINE: C = [200, 210, 207];
+  const { width: W, left: M, right: R, ink: INK, muted: MUT, jade: JADE, line: LINE } = clinicPdf;
+  const RED: C = [180, 68, 58];
   const color = (c: C) => doc.setTextColor(c[0], c[1], c[2]);
   const stroke = (c: C) => doc.setDrawColor(c[0], c[1], c[2]);
   const hide = d.hideDiscount ?? true;
   const cfg = await fetchSettings();
-  const logo = await loadLogo();
-  let y = 14;
+  let y = await addClinicPdfHeader(doc, "INVOICE", cfg);
   const nextPage = () => { doc.addPage(); y = 20; };
-
-  // ---- header: logo and clinic name left, contact right
-  const lh = 30, lw = logo ? (lh * logo.w) / logo.h : 0;
-  if (logo) doc.addImage(logo.data, "PNG", M, y, lw, lh);
-  const nameX = logo ? M + lw + 4 : M;
-  const contactWidth = 58;
-  const clinicName = cfg.clinic_name?.trim() || DEFAULTS.clinic_name;
-  doc.setFont("times", "bold"); doc.setFontSize(17); color(INK);
-  const nameWidth = doc.getTextWidth(clinicName), maxNameWidth = R - contactWidth - nameX - 5;
-  if (nameWidth > maxNameWidth) doc.setFontSize(17 * maxNameWidth / nameWidth);
-  doc.text(clinicName, nameX, y + 14);
-  doc.setFont("helvetica", "normal"); doc.setFontSize(9); color(MUT);
-  doc.text("Skin Care Clinic", nameX, y + 19);
-
-  const address = cfg.clinic_address?.trim();
-  const addressLines: string[] = address ? doc.splitTextToSize(address, contactWidth) : [];
-  const phone = cfg.clinic_phone?.trim() || DEFAULTS.clinic_phone;
-  const email = cfg.clinic_email?.trim() || DEFAULTS.clinic_email;
-  let contactY = y + 6;
-  for (const line of [...addressLines, phone, email]) {
-    doc.text(line, R, contactY, { align: "right" });
-    contactY += 4.5;
-  }
-
-  // ---- title
-  y = Math.max(y + 40, contactY + 4);
-  doc.setFont("times", "normal"); doc.setFontSize(20); color(JADE);
-  const tw = doc.getTextWidth("INVOICE"), mid = W / 2;
-  stroke(LINE);
-  doc.line(M, y, mid - tw / 2 - 5, y); doc.line(mid + tw / 2 + 5, y, R, y);
-  doc.text("INVOICE", mid, y + 2.5, { align: "center" });
-  y += 10;
 
   // ---- patient details
   doc.setFontSize(9.5); color(INK);
