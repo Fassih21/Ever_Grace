@@ -1,36 +1,72 @@
 import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { clinicClient } from "./clinic-db";
+import { CLINIC_ROLES, PERMISSION_ACTIONS, PERMISSION_MODULES, type Permission } from "./permissions";
 
-export const createManager = createServerFn({ method: "POST" })
+const permission = z.custom<Permission>((value) => {
+  if (typeof value !== "string") return false;
+  const [module, action, extra] = value.split(".");
+  return extra === undefined
+    && PERMISSION_MODULES.some(([key]) => key === module)
+    && PERMISSION_ACTIONS.some((key) => key === action);
+});
+const accessInput = z.object({
+  role: z.enum(CLINIC_ROLES),
+  active: z.boolean(),
+  permissions: z.array(permission).nullable(),
+});
+
+export const createClinicUser = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: { email: string; password: string; fullName: string }) => d)
+  .validator((input: unknown) => accessInput.extend({
+    fullName: z.string().trim().min(1, "Enter a name"),
+    email: z.string().trim().email(),
+    password: z.string().min(8, "Password must be at least 8 characters"),
+  }).parse(input))
   .handler(async ({ data, context }) => {
-    const { data: r } = await context.supabase.from("user_roles").select("role").eq("user_id", context.userId).eq("role", "owner");
-    if (!r?.length) throw new Error("Only the owner can add users");
-    if (data.password.length < 8) throw new Error("Password must be at least 8 characters");
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: u, error } = await supabaseAdmin.auth.admin.createUser({
-      email: data.email.trim(), password: data.password, email_confirm: true, user_metadata: { full_name: data.fullName.trim() },
-    });
-    if (error || !u.user) throw new Error(error?.message ?? "Could not create user");
-    const { error: e2 } = await supabaseAdmin.from("user_roles").insert({ user_id: u.user.id, role: "manager", created_by: context.userId });
-    if (e2) {
-      await supabaseAdmin.auth.admin.deleteUser(u.user.id);
-      throw new Error(e2.message);
+    const db = clinicClient(context.supabase);
+    const owner = await db.rpc("clinic_is_owner");
+    if (owner.error) return { id: null, error: "Could not verify Owner access" };
+    if (owner.data !== true) return { id: null, error: "Only an active Owner can add users" };
+    if (data.role === "owner" && (!data.active || data.permissions?.length)) {
+      return { id: null, error: "Owner access requires an active account with full permissions" };
     }
-    return { id: u.user.id };
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: identity, error } = await supabaseAdmin.auth.admin.createUser({
+      email: data.email,
+      password: data.password,
+      email_confirm: true,
+      user_metadata: { full_name: data.fullName },
+    });
+    if (error || !identity.user) return { id: null, error: error?.message ?? "Could not create user" };
+
+    // The Auth trigger creates an inactive profile. Keep it available for an Owner
+    // to finish provisioning if the access call fails or its response is lost.
+    const { error: accessError } = await db.rpc("set_clinic_user_access", {
+      p_user_id: identity.user.id,
+      p_role: data.role,
+      p_active: data.active,
+      p_permissions: data.permissions,
+      p_expected_revision: 0,
+    });
+    return { id: identity.user.id, error: accessError?.message ?? null };
   });
 
-export const setUserActive = createServerFn({ method: "POST" })
+export const updateClinicUserAccess = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: { userId: string; active: boolean }) => d)
+  .validator((input: unknown) => accessInput.extend({
+    userId: z.string().uuid(),
+    revision: z.number().int().nonnegative(),
+  }).parse(input))
   .handler(async ({ data, context }) => {
-    const { data: r } = await context.supabase.from("user_roles").select("role").eq("user_id", context.userId).eq("role", "owner");
-    if (!r?.length) throw new Error("Only the owner can change users");
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: t } = await supabaseAdmin.from("user_roles").select("role").eq("user_id", data.userId).eq("role", "owner");
-    if (t?.length) throw new Error("The owner account cannot be deactivated");
-    const { error } = await supabaseAdmin.from("profiles").update({ is_active: data.active }).eq("id", data.userId);
-    if (error) throw new Error(error.message);
-    return { ok: true };
+    const { error } = await clinicClient(context.supabase).rpc("set_clinic_user_access", {
+      p_user_id: data.userId,
+      p_role: data.role,
+      p_active: data.active,
+      p_permissions: data.permissions,
+      p_expected_revision: data.revision,
+    });
+    return { error: error?.message ?? null };
   });

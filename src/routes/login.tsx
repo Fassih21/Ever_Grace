@@ -6,7 +6,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { fetchMe } from "@/lib/auth";
+import { meQuery } from "@/lib/auth";
 
 export const Route = createFileRoute("/login")({
   head: () => ({ meta: [{ title: "Sign in · Evergrace Clinic" }] }),
@@ -29,10 +29,17 @@ function Login() {
       toast.error("Wrong email or password");
       return;
     }
-    const me = await qc.fetchQuery({ queryKey: ["me"], queryFn: fetchMe, staleTime: 0 });
-    setBusy(false);
-    if (!me) toast.error("This account is not active");
-    else nav({ to: "/appointments" });
+    try {
+      await qc.cancelQueries({ queryKey: meQuery.queryKey });
+      qc.setQueryData(meQuery.queryKey, null);
+      const me = await qc.fetchQuery(meQuery);
+      if (!me) toast.error("This account is not active");
+      else await nav({ to: "/", replace: true });
+    } catch {
+      toast.error("Could not load your clinic access. Try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

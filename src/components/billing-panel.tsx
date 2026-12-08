@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { METHODS, chip, type Method } from "@/lib/shared";
 import { money } from "@/lib/format";
 
-export function BillingPanel(p: { id: string; total: number; discount: number; paid: number; defaultPrice: number }) {
+export function BillingPanel(p: { id: string; total: number; discount: number; paid: number; defaultPrice: number; canReceive: boolean }) {
   const qc = useQueryClient();
   const priced = p.total > 0;
   const [price, setPrice] = useState(priced ? String(p.total + p.discount) : p.defaultPrice ? String(p.defaultPrice) : "");
@@ -19,7 +19,7 @@ export function BillingPanel(p: { id: string; total: number; discount: number; p
   const t = num(price);
   const d = Math.min(pct ? Math.round((t * num(disc)) / 100) : num(disc), t);
   const net = t - d;
-  const a = num(adv);
+  const a = p.canReceive ? num(adv) : 0;
   const pending = Math.max(net - p.paid - a, 0);
   const valid = t > 0 && net > 0 && net >= p.paid && p.paid + a <= net;
 
@@ -46,8 +46,10 @@ export function BillingPanel(p: { id: string; total: number; discount: number; p
         <button type="button" className={chip(!pct)} onClick={() => { setPct(false); setDisc(""); }}>Rs</button>
         <button type="button" className={chip(pct)} onClick={() => { setPct(true); setDisc(""); }}>%</button>
       </div>
-      <span className={lbl}>{priced ? "Receive now (Rs)" : "Advance (Rs)"}</span>
-      <Input inputMode="numeric" value={adv} onChange={(e) => setAdv(e.target.value.replace(/\D/g, ""))} />
+      {p.canReceive && <>
+        <span className={lbl}>{priced ? "Receive now (Rs)" : "Advance (Rs)"}</span>
+        <Input inputMode="numeric" value={adv} onChange={(e) => setAdv(e.target.value.replace(/\D/g, ""))} />
+      </>}
       {a > 0 && (
         <div className="mt-3 flex flex-wrap gap-2">
           {METHODS.map((m) => <button key={m.v} type="button" className={chip(method === m.v)} onClick={() => setMethod(m.v)}>{m.l}</button>)}

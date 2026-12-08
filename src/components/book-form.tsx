@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronsUpDown, Plus, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { clinicDb } from "@/lib/clinic-db";
+import { usePermission } from "@/components/clinic-access";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PatientGenderSelect } from "@/components/patient-gender-select";
@@ -19,6 +21,7 @@ export function BookForm(p: {
   onDone: () => void;
 }) {
   const qc = useQueryClient();
+  const canEditAppointments = usePermission("appointments.edit");
   const [chosen, setChosen] = useState<string[]>([]);
   const [cur, setCur] = useState("");
   const allIds = cur && !chosen.includes(cur) ? [...chosen, cur] : chosen;
@@ -39,7 +42,7 @@ export function BookForm(p: {
       const { data: pt } = await supabase.from("patients").select("id,name,gender").eq("phone", ph).maybeSingle();
       if (!pt) return null;
       const { data: v } = await supabase
-        .from("appointment_balance").select("appt_date,service_id").eq("patient_id", pt.id)
+        .from("appointments").select("appt_date,service_id").eq("patient_id", pt.id)
         .in("status", [...ACTIVE]).order("appt_date", { ascending: false });
       return { ...pt, visits: v?.length ?? 0, last: v?.[0] ?? null };
     },
@@ -52,7 +55,7 @@ export function BookForm(p: {
     queryKey: ["patient-plans", ex?.id],
     enabled: !!ex?.id,
     queryFn: async () => {
-      const { data: pl } = await supabase.from("treatment_plans").select("id,service_id,total_sessions,total_price").eq("patient_id", ex!.id).eq("status", "active");
+      const { data: pl } = await supabase.from("treatment_plans").select("id,service_id,total_sessions").eq("patient_id", ex!.id).eq("status", "active");
       const ids = (pl ?? []).map((x) => x.id);
       const { data: used } = ids.length ? await supabase.from("appointments").select("plan_id").in("plan_id", ids).in("status", [...ACTIVE]) : { data: [] };
       return (pl ?? []).map((x) => ({ ...x, used: (used ?? []).filter((u) => u.plan_id === x.id).length }));
@@ -89,8 +92,8 @@ export function BookForm(p: {
         if (error) toast.error(`Booking saved, but gender could not be updated: ${error.message}`);
       }
       if (allIds.length > 1) {
-        const r = await (supabase as any).rpc("set_appointment_extras", { p_appointment_id: id, p_service_ids: allIds.slice(1) });
-        if (r.error) throw r.error;
+        const r = await clinicDb.rpc("set_appointment_extras", { p_appointment_id: id, p_service_ids: allIds.slice(1) });
+        if (r.error) toast.error(`Booking saved. Additional services could not be saved: ${r.error.message}`);
       }
     },
     onSuccess: () => {
@@ -134,7 +137,7 @@ export function BookForm(p: {
           </Command>
         </PopoverContent>
       </Popover>
-      <Button type="button" variant="outline" disabled={!cur} onClick={addCur}><Plus className="size-4" /> Add</Button>
+      {canEditAppointments && <Button type="button" variant="outline" disabled={!cur} onClick={addCur}><Plus className="size-4" /> Add</Button>}
       </div>
       {chosen.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">

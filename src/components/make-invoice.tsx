@@ -2,10 +2,12 @@ import { useRef, useState } from "react";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { Plus, Trash2 } from "lucide-react";
+import { useClinicAccess } from "@/components/clinic-access";
+import { hasPermission } from "@/lib/permissions";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { blankInvoiceItem, InvoiceDescriptionField, InvoiceItemsFields, isWholeRupeeAmount, readInvoiceItems } from "@/components/invoice-fields";
 import { PatientGenderSelect } from "@/components/patient-gender-select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { METHODS, useServices, type Method } from "@/lib/shared";
@@ -14,8 +16,6 @@ import { fmtDate, money, normPhone, todayPK } from "@/lib/format";
 import { findVisitInvoice, invoicePayment, makeSavedVisitInvoicePdf, makeVisitInvoicePdf, saveVisitInvoice, type VisitInvoice } from "@/lib/visit-invoices";
 
 export type InvTarget = { name: string; phone: string; gender?: string | null };
-type Row = { name: string; price: string; qty: string };
-const blank = (): Row => ({ name: "", price: "", qty: "1" });
 const num = (v: string) => Math.max(Number(v) || 0, 0);
 
 export function MakeInvoice({ target, onClose }: { target: InvTarget | null; onClose: () => void }) {
@@ -30,6 +30,11 @@ export function MakeInvoice({ target, onClose }: { target: InvTarget | null; onC
 }
 
 function Form({ target }: { target: InvTarget }) {
+  const access = useClinicAccess();
+  const canSave = hasPermission(access, "billing.view")
+    && hasPermission(access, "patients.view") && hasPermission(access, "appointments.view");
+  const canCreateVisit = hasPermission(access, "appointments.create") && hasPermission(access, "patients.create");
+  const canWriteGender = hasPermission(access, "patients.edit");
   const services = useServices().data ?? [];
   const [name, setName] = useState(target.name);
   const [phone, setPhone] = useState(target.phone);
@@ -37,7 +42,8 @@ function Form({ target }: { target: InvTarget }) {
   const ph = normPhone(phone), targetPhone = normPhone(target.phone);
   const [date, setDate] = useState(todayPK());
   const [time, setTime] = useState(() => new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Karachi", hour: "2-digit", minute: "2-digit" }));
-  const [rows, setRows] = useState<Row[]>([blank()]);
+  const [rows, setRows] = useState([blankInvoiceItem()]);
+  const [description, setDescription] = useState("");
   const [disc, setDisc] = useState("");
   const [pct, setPct] = useState(false);
   const [received, setReceived] = useState("");
@@ -46,7 +52,7 @@ function Form({ target }: { target: InvTarget }) {
   const [hideO, setHideDisc] = useState<boolean | null>(null);
   const hideDisc = hideO ?? cfg.invoice_hide_discount;
   const [apptId, setApptId] = useState<string | null>(null);
-  const [keep, setKeep] = useState(true);
+  const [keep, setKeep] = useState(canSave);
   const [saved, setSaved] = useState<VisitInvoice | null>(null);
   const [invoiceId] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false);
@@ -74,20 +80,11 @@ function Form({ target }: { target: InvTarget }) {
   const linked = keep ? list.find((a) => a.id === (apptId ?? defId)) : undefined;
   const linkedInvoice = linked && "has_invoice" in linked && linked.has_invoice === true;
 
-  const set = (i: number, k: keyof Row, v: string) =>
-    setRows((r) => r.map((x, j) => {
-      if (j !== i) return x;
-      const n = { ...x, [k]: v };
-      if (k === "name") { const s = services.find((s) => s.name === v); if (s && !x.price) n.price = String(s.default_price); }
-      return n;
-    }));
-
-  const items = rows.filter((r) => r.name.trim() && num(r.price) > 0)
-    .map((r) => ({ name: r.name.trim(), qty: num(r.qty) || 1, price: num(r.price) }));
-  const subtotal = items.reduce((t, r) => t + r.price * r.qty, 0);
+  const { items, subtotal, error: itemError } = readInvoiceItems(rows);
   const discount = Math.min(pct ? Math.round((subtotal * num(disc)) / 100) : num(disc), subtotal);
   const total = subtotal - discount;
-  const paid = num(received);
+  const canRecordPayment = !keep || hasPermission(access, "billing.create");
+  const paid = canRecordPayment ? num(received) : 0;
   const prevPaid = linked?.paid_total ?? 0;
   const balance = Math.max(total - paid - prevPaid, 0);
   const paymentError = total < prevPaid ? "Total cannot be less than the amount already paid."
@@ -100,13 +97,14 @@ function Form({ target }: { target: InvTarget }) {
       if (!saved && !linkedInvoice) {
         if (!name.trim()) throw new Error("Enter patient name");
         if (!date) throw new Error("Enter an invoice date");
-        if (!items.length) throw new Error("Add at least one procedure with price");
+        if (itemError) throw new Error(itemError);
         if (paymentError) throw new Error(paymentError);
-        if (![subtotal, discount, paid].every((amount) => Number.isInteger(amount) && amount <= 2_147_483_647)) {
+        if (![discount, paid].every(isWholeRupeeAmount)) {
           throw new Error("Enter valid whole-rupee billing amounts.");
         }
         if (keep && !validPhone) throw new Error("Valid phone daalein, ya 'Don't save' chunein");
         if (keep && appts.isError) throw new Error("Could not look up the patient's visits. Retry or choose 'Don't save'.");
+        if (keep && !linked && !canCreateVisit) throw new Error("Choose an existing visit or download a PDF only.");
       }
       if (print) {
         preview = window.open("", "_blank");
@@ -115,7 +113,7 @@ function Form({ target }: { target: InvTarget }) {
       }
       running.current = true;
       setBusy(true);
-      const draft = { id: invoiceId, inv_date: date, inv_time: time || null, items, discount };
+      const draft = { id: invoiceId, inv_date: date, inv_time: time || null, items, discount, description };
       const patient = { name: name.trim(), phone: phone.trim(), gender };
       let invoice = saved;
       if (!invoice && linkedInvoice) {
@@ -123,7 +121,7 @@ function Form({ target }: { target: InvTarget }) {
         if (!invoice) throw new Error("Could not load the saved invoice.");
         setSaved(invoice);
       } else if (keep && !invoice) {
-        invoice = await saveVisitInvoice(draft, { ...patient, phone: ph }, linked?.id ?? null, paid, method);
+        invoice = await saveVisitInvoice(draft, { ...patient, phone: ph, gender: canWriteGender ? gender : null }, linked?.id ?? null, paid, method);
         setSaved(invoice);
         void qc.invalidateQueries();
       }
@@ -158,44 +156,34 @@ function Form({ target }: { target: InvTarget }) {
           }
           setPhone(e.target.value);
         }} />
-        <PatientGenderSelect className="col-span-2 min-w-0" emptyLabel="Gender (optional)" value={gender} onChange={(e) => setGenderChoice(e.target.value)} />
+        <PatientGenderSelect className="col-span-2 min-w-0" emptyLabel="Gender (optional)" value={gender} disabled={keep && !canWriteGender} onChange={(e) => setGenderChoice(e.target.value)} />
         <Input className="sm:col-span-3" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         <Input className="sm:col-span-3" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
       </div>
-        <select aria-label="Save invoice" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={keep ? "save" : "no"} onChange={(e) => setKeep(e.target.value === "save")}>
+        {canSave ? <select aria-label="Save invoice" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={keep ? "save" : "no"} onChange={(e) => setKeep(e.target.value === "save")}>
           <option value="save">Save in patient list and dashboard (needs phone)</option>
           <option value="no">Don't save (PDF only)</option>
-        </select>
+        </select> : <p className="text-sm text-muted-foreground">PDF only</p>}
       {keep && list.length > 0 && (
         <select aria-label="Link to visit" className="w-full rounded-md border bg-background px-2 py-2 text-sm" value={linked?.id ?? ""} onChange={(e) => setApptId(e.target.value)}>
-          <option value="">Create a new visit</option>
+          <option value="" disabled={!canCreateVisit}>{canCreateVisit ? "Create a new visit" : "Choose a visit"}</option>
           {list.map((a) => <option key={a.id!} value={a.id!}>{fmtDate(a.appt_date!, { day: "numeric", month: "short" })} · {services.find((x) => x.id === a.service_id)?.name ?? (a.start_slot === null ? "Walk-in" : "Visit")}{"has_invoice" in a && a.has_invoice === true ? " · Invoice saved" : a.total_amount ? ` · ${money(a.total_amount)}` : " · price not set"}</option>)}
         </select>
       )}
       {linkedInvoice ? <p className="text-sm text-muted-foreground">This visit already has a saved invoice.</p> : <>
-      <div className="space-y-2">
-        <datalist id="svc">{services.map((s) => <option key={s.id} value={s.name} />)}</datalist>
-        {rows.map((r, i) => (
-          <div key={i} className="flex gap-2">
-            <Input list="svc" className="min-w-0 flex-1" placeholder="Procedure" value={r.name} onChange={(e) => set(i, "name", e.target.value)} />
-            <Input className="w-20" inputMode="numeric" placeholder="Price" value={r.price} onChange={(e) => set(i, "price", e.target.value)} />
-            <Input className="w-12" inputMode="numeric" placeholder="Qty" value={r.qty} onChange={(e) => set(i, "qty", e.target.value)} />
-            <Button variant="ghost" size="icon" disabled={rows.length === 1} onClick={() => setRows(rows.filter((_, j) => j !== i))}><Trash2 /></Button>
-          </div>
-        ))}
-        <Button variant="outline" size="sm" onClick={() => setRows([...rows, blank()])}><Plus /> Add procedure</Button>
-      </div>
+      <InvoiceItemsFields rows={rows} onChange={setRows} />
+      <InvoiceDescriptionField value={description} onChange={setDescription} />
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="flex gap-2">
           <Input inputMode="numeric" placeholder="Discount" value={disc} onChange={(e) => setDisc(e.target.value)} />
           <Button variant="outline" className="w-14" onClick={() => setPct(!pct)}>{pct ? "%" : "Rs"}</Button>
         </div>
-        <div className="flex gap-2">
+        {canRecordPayment && <div className="flex gap-2">
           <Input inputMode="numeric" placeholder="Received" value={received} onChange={(e) => setReceived(e.target.value)} />
           <select className="rounded-md border bg-background px-2 text-sm" value={method} onChange={(e) => setMethod(e.target.value as Method)}>
             {METHODS.map((m) => <option key={m.v} value={m.v}>{m.l}</option>)}
           </select>
-        </div>
+        </div>}
       </div>
       <div className="space-y-1 border-t pt-3 text-sm">
         <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span>{money(subtotal)}</span></div>

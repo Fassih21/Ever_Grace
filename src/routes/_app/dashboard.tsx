@@ -4,8 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Input } from "@/components/ui/input";
 import { DayCalendar } from "@/components/day-calendar";
-import { OwnerOnly } from "@/components/owner-only";
+import { useClinicAccess } from "@/components/clinic-access";
+import { clinicDb } from "@/lib/clinic-db";
+import { hasPermission } from "@/lib/permissions";
 import {
   fetchPendingAppointments,
   pageAll,
@@ -18,13 +21,22 @@ import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/dashboard")({
   head: () => ({ meta: [{ title: "Dashboard · Evergrace Clinic" }] }),
-  component: () => <OwnerOnly><Dashboard /></OwnerOnly>,
+  component: Dashboard,
 });
 
 const sum = (a: { amount: number }[]) => a.reduce((t, x) => t + x.amount, 0);
 const pk = (d: string) => `${d}T00:00:00+05:00`;
 
 function Dashboard() {
+  const access = useClinicAccess();
+  const appointments = hasPermission(access, "appointments.view");
+  const billing = hasPermission(access, "billing.view");
+  const canViewRevenue = billing && hasPermission(access, "invoices.view");
+  const payroll = hasPermission(access, "payroll.view");
+  const canViewCosts = hasPermission(access, "expenses.view") && payroll;
+  const attendance = hasPermission(access, "attendance.view");
+  const canViewServices = appointments && billing;
+  const canViewNet = canViewRevenue && canViewCosts;
   const today = todayPK();
   const monthStart = today.slice(0, 8) + "01";
   const [mode, setMode] = useState<"today" | "month">("today");
@@ -37,16 +49,26 @@ function Dashboard() {
   const slots = useSlots().data ?? [];
   const day = useDayAppts(sel);
 
+  const counts = useQuery({
+    queryKey: ["dash", "counts", start, end],
+    queryFn: async () => {
+      const { data, error } = await clinicDb.rpc("clinic_dashboard_counts", { p_from: start, p_through: end }).single();
+      if (error) throw error;
+      return data;
+    },
+  });
+
   const d = useQuery({
     queryKey: ["dash", mode, sel, today],
+    enabled: billing || canViewCosts,
     queryFn: async () => {
       const [pay, exp, sal, open, appts, walk] = await Promise.all([
-        pageAll((f, t) => supabase.from("payments").select("amount,appointment_id").eq("voided", false).gte("paid_at", pk(start)).lt("paid_at", pk(addDays(end, 1))).range(f, t)),
-        pageAll((f, t) => supabase.from("expenses").select("amount").gte("spent_on", start).lte("spent_on", end).range(f, t)),
-        pageAll((f, t) => supabase.from("salaries").select("net").eq("status", "paid").gte("paid_on", start).lte("paid_on", end).range(f, t)),
-        fetchPendingAppointments(),
-        pageAll((f, t) => supabase.from("appointments").select("id,service_id").order("id").range(f, t)),
-        pageAll((f, t) => (supabase as any).from("walkin_invoices").select("paid").gte("inv_date", start).lte("inv_date", end).range(f, t)) as Promise<{ paid: number }[]>,
+        canViewServices || canViewNet ? pageAll((f, t) => supabase.from("payments").select("amount,appointment_id").eq("voided", false).gte("paid_at", pk(start)).lt("paid_at", pk(addDays(end, 1))).range(f, t)) : [],
+        canViewCosts ? pageAll((f, t) => supabase.from("expenses").select("amount").gte("spent_on", start).lte("spent_on", end).range(f, t)) : [],
+        canViewCosts ? pageAll((f, t) => supabase.from("salaries").select("net").eq("status", "paid").gte("paid_on", start).lte("paid_on", end).range(f, t)) : [],
+        billing ? fetchPendingAppointments() : [],
+        canViewServices ? pageAll((f, t) => supabase.from("appointments").select("id,service_id").order("id").range(f, t)) : [],
+        canViewNet ? pageAll((f, t) => (supabase as SupabaseClient).from("walkin_invoices").select("paid").gte("inv_date", start).lte("inv_date", end).range(f, t).overrideTypes<{ paid: number }[], { merge: false }>()) : [],
       ]);
       const owing = new Set(open.map((a) => a.patient_id));
       const svcOf = new Map(appts.map((a) => [a.id, a.service_id]));
@@ -62,11 +84,12 @@ function Dashboard() {
 
   const sales = useQuery({
     queryKey: ["dash", "sales", today],
+    enabled: canViewRevenue,
     queryFn: async () => {
       const [appts, walk] = await Promise.all([
         pageAll((f, t) =>
           supabase
-            .from("appointments")
+            .from("appointment_balance")
             .select("total_amount")
             .eq("status", "completed")
             .gte("appt_date", monthStart)
@@ -86,12 +109,13 @@ function Dashboard() {
             .overrideTypes<{ total: number }[], { merge: false }>(),
         ),
       ]);
-      return appts.reduce((t, a) => t + a.total_amount, 0) + walk.reduce((t, w) => t + w.total, 0);
+      return appts.reduce((t, a) => t + (a.total_amount ?? 0), 0) + walk.reduce((t, w) => t + w.total, 0);
     },
   });
 
   const chart = useQuery({
     queryKey: ["dash", "chart", today],
+    enabled: canViewNet,
     queryFn: async () => {
       const months = Array.from({ length: 6 }, (_, i) => {
         const dt = new Date(today.slice(0, 7) + "-01T00:00:00Z");
@@ -116,16 +140,20 @@ function Dashboard() {
 
   const staff = useQuery({
     queryKey: ["dash", "staff", sel],
+    enabled: attendance || payroll,
     queryFn: async () => {
       const [s, a, sal] = await Promise.all([
-        supabase.from("staff").select("id").eq("active", true),
-        supabase.from("attendance").select("status").eq("work_date", sel),
-        supabase.from("salaries").select("net").eq("status", "pending"),
+        attendance ? supabase.from("staff").select("id").eq("active", true) : null,
+        attendance ? supabase.from("attendance").select("staff_id,status").eq("work_date", sel) : null,
+        payroll ? supabase.from("salaries").select("net").eq("status", "pending") : null,
       ]);
+      for (const result of [s, a, sal]) if (result?.error) throw result.error;
+      const records = a?.data ?? [];
+      const roster = new Set([...(s?.data ?? []).map((member) => member.id), ...records.map((row) => row.staff_id)]);
       return {
-        total: s.data?.length ?? 0,
-        present: (a.data ?? []).filter((x) => ["present", "late", "half_day"].includes(x.status)).length,
-        owed: (sal.data ?? []).reduce((t, x) => t + x.net, 0),
+        total: roster.size,
+        present: records.filter((x) => ["present", "late", "half_day"].includes(x.status)).length,
+        owed: (sal?.data ?? []).reduce((t, x) => t + x.net, 0),
       };
     },
   });
@@ -137,11 +165,12 @@ function Dashboard() {
       sales.data === undefined ? "" : money(sales.data),
       `${fmtDate(today, { month: "long", year: "numeric" })} · as per invoices`,
       "border-l-[#2f7d6b]",
+      canViewRevenue,
     ],
-    ["Pending (all time)", v ? money(v.pending) : "", v ? `${v.owing} patient${v.owing === 1 ? "" : "s"} owe` : "", "border-l-[#b7791f]"],
-    [mode === "today" ? `Expenses ${dayLbl}` : "Expenses this month", v ? money(v.expenses) : "", v ? `Incl. salaries paid ${money(v.salaries)}` : "", "border-l-[#e9b8b0]"],
-    ["Net", v ? money(v.collected - v.expenses) : "", "Collected − expenses − salaries", "bg-[#14211f] text-white border-0"],
-  ];
+    ["Pending (all time)", v ? money(v.pending) : "", v ? `${v.owing} patient${v.owing === 1 ? "" : "s"} owe` : "", "border-l-[#b7791f]", billing],
+    [mode === "today" ? `Expenses ${dayLbl}` : "Expenses this month", v ? money(v.expenses) : "", v ? `Incl. salaries paid ${money(v.salaries)}` : "", "border-l-[#e9b8b0]", canViewCosts],
+    ["Net", v ? money(v.collected - v.expenses) : "", "Collected − expenses − salaries", "bg-[#14211f] text-white border-0", canViewNet],
+  ] as const;
   const rev = [...(v?.bySvc ?? [])].sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...rev.map((r) => r[1]), 0);
   const cmax = Math.max(1, ...(chart.data ?? []).flatMap((c) => [c.c, c.e]));
@@ -156,27 +185,38 @@ function Dashboard() {
         </div>
       </div>
 
-      <div className="mb-4 rounded-2xl border bg-card p-3">
+      {appointments ? <div className="mb-4 rounded-2xl border bg-card p-3">
         <DayCalendar value={sel} onSelect={(d) => { setSel(d); setMode("today"); }} />
-      </div>
+      </div> : <label className="mb-4 grid w-fit gap-1 text-sm">Report date
+        <Input type="date" max={today} value={sel} onChange={(e) => { if (e.target.value) { setSel(e.target.value); setMode("today"); } }} />
+      </label>}
 
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {kpis.map(([l, val, sub, c], i) => (
+      <div className="mb-4 grid grid-cols-3 gap-3">
+        {([["Scheduled", "scheduled"], ["Completed", "completed"], ["Cancelled", "cancelled"]] as const).map(([label, key]) => (
+          <div key={key} className="rounded-2xl border bg-card p-4">
+            <div className="text-xs text-muted-foreground">{label}</div>
+            <div className="serif mt-1 text-xl md:text-3xl">{counts.data?.[key] ?? "—"}</div>
+          </div>
+        ))}
+      </div>
+      {counts.isError && <p role="alert" className="mb-4 text-sm text-destructive">Could not load appointment counts.</p>}
+      {kpis.some((card) => card[4]) && <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {kpis.map(([l, val, sub, c, visible], i) => visible && (
           <div key={l} className={cn("rounded-2xl border border-l-4 bg-card p-4", c)}>
             <div className={cn("text-xs", i === 3 ? "text-[#9ebdb5]" : "text-muted-foreground")}>{l}</div>
             {(i === 0 ? sales.isLoading : d.isLoading) ? (
               <Skeleton className="mt-2 h-8 w-24" />
             ) : (
-              <div className="serif mt-1 text-xl md:text-3xl">{val}</div>
+              <div className="serif mt-1 text-xl md:text-3xl">{val || "—"}</div>
             )}
             <div className={cn("mt-1 text-xs", i === 3 ? "text-[#9ebdb5]" : "text-muted-foreground")}>{sub}</div>
           </div>
         ))}
-      </div>
+      </div>}
 
       <div className="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
         <div className="space-y-4">
-          <div className="rounded-2xl border bg-card p-5">
+          {appointments && <div className="rounded-2xl border bg-card p-5">
             <h3 className="mb-3 flex justify-between font-semibold">{isToday ? "Today’s schedule" : "Schedule"}<small className="font-medium text-muted-foreground">{rows.length} booking{rows.length === 1 ? "" : "s"} {isToday ? "today" : fmtDate(sel, { day: "numeric", month: "short" })}</small></h3>
             {slots.map((s) => {
               const a = rows.find((r) => r.start_slot === s.sort_order);
@@ -190,22 +230,22 @@ function Dashboard() {
                 </div>
               );
             })}
-          </div>
-          <div className="rounded-2xl border bg-card p-5">
+          </div>}
+          {canViewServices && <div className="rounded-2xl border bg-card p-5">
             <h3 className="mb-3 flex justify-between font-semibold">Revenue by service<small className="font-medium text-muted-foreground">{mode === "today" ? (isToday ? "Today" : fmtDate(sel, { day: "numeric", month: "short" })) : "This month"}</small></h3>
-            {!rev.length ? <p className="text-sm text-muted-foreground">No payments on these visits yet.</p> : rev.map(([id, amt]) => (
+            {d.isError ? <p role="alert" className="text-sm text-destructive">Could not load payments by service.</p> : !rev.length ? <p className="text-sm text-muted-foreground">No payments on these visits yet.</p> : rev.map(([id, amt]) => (
               <div key={id} className="my-3 flex items-center gap-3 text-sm">
                 <span className="w-28 shrink-0">{services.find((s) => s.id === id)?.name ?? "Service"}</span>
                 <div className="h-2.5 flex-1 rounded-full bg-[#eef1f0]"><div className="h-full rounded-full bg-[#2f7d6b]" style={{ width: `${(amt / max) * 100}%` }} /></div>
                 <b className="w-24 text-right">{money(amt)}</b>
               </div>
             ))}
-          </div>
+          </div>}
         </div>
         <div className="space-y-4">
-          <div className="rounded-2xl border bg-card p-5">
+          {canViewNet && <div className="rounded-2xl border bg-card p-5">
             <h3 className="mb-3 flex justify-between font-semibold">Last 6 months<small className="font-medium text-muted-foreground"><span className="text-[#2f7d6b]">●</span> Collected <span className="text-[#e9b8b0]">●</span> Expenses</small></h3>
-            {chart.isLoading ? <Skeleton className="h-40" /> : (
+            {chart.isLoading ? <Skeleton className="h-40" /> : chart.isError ? <p role="alert" className="text-sm text-destructive">Could not load the report.</p> : (
               <svg viewBox="0 0 330 150" width="100%">
                 {(chart.data ?? []).map((c, i) => (
                   <g key={c.m}>
@@ -216,14 +256,14 @@ function Dashboard() {
                 ))}
               </svg>
             )}
-          </div>
-          <div className="rounded-2xl border bg-card p-5">
+          </div>}
+          {(attendance || payroll) && <div className="rounded-2xl border bg-card p-5">
             <h3 className="mb-3 font-semibold">Staff</h3>
             <div className="grid grid-cols-2 gap-4">
-              <div><div className="text-xs text-muted-foreground">{isToday ? "Present today" : "Present"}</div><div className="serif text-2xl">{staff.data ? `${staff.data.present} / ${staff.data.total}` : "–"}</div></div>
-              <div><div className="text-xs text-muted-foreground">Salaries pending</div><div className="serif text-2xl text-[#b7791f]">{staff.data ? money(staff.data.owed) : "–"}</div></div>
+              {attendance && <div><div className="text-xs text-muted-foreground">{isToday ? "Present today" : "Present"}</div><div className="serif text-2xl">{staff.data ? `${staff.data.present} / ${staff.data.total}` : "–"}</div></div>}
+              {payroll && <div><div className="text-xs text-muted-foreground">Salaries pending</div><div className="serif text-2xl text-[#b7791f]">{staff.data ? money(staff.data.owed) : "–"}</div></div>}
             </div>
-          </div>
+          </div>}
         </div>
       </div>
     </div>
