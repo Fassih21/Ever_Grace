@@ -56,7 +56,7 @@ Keep exactly one login role per account and store explicitly granted module/acti
 | Appointments | View, Create, Edit, Delete. Delete cancels the appointment and keeps history. Reopening a cancelled appointment takes Edit and Delete. | View, Create, Edit, Delete |
 | Patients | View, Create, Edit, Delete. Delete applies only to patients with no linked history. Treatment-plan status changes use Edit. | View, Create, Edit |
 | Billing and payments | View charges, balances and payment history, Create a payment, Edit charges, Delete by voiding with a reason | View, Create, Edit |
-| Invoices | View invoice records, Create and Edit. Paid-balance PDFs also require Billing and Patients view. | View, Create, Edit |
+| Invoices | View invoice records, Create and Edit. Paid-balance PDFs also require Billing and Patients View. The legacy paid walk-in save requires Invoices Create, Patients Create and Billing Create. | View, Create, Edit |
 | Expenses | View, Create, Edit including deactivation, Delete eligible unlinked expenses | Create |
 | Staff team | View, Create, Edit including deactivation, Delete eligible unlinked staff records | View |
 | Attendance | View, Create, Edit. Staff View supplies the roster. | View, Create, Edit |
@@ -73,12 +73,33 @@ Keep exactly one login role per account and store explicitly granted module/acti
 
 The draft targets the current app's documented schema, including the earlier payroll and invoice features. It replaces policies and client grants on the listed tables, preserves the live balance calculation and updates recognized authorization blocks in existing RPCs so their transaction logic is retained. It aborts on missing prerequisites, unexpected public endpoints or unrecognized function guards. Compare the hosted definitions before rollout, including both invoice-save overloads, trigger behavior, service grants, the balance view and the Auth signup setting. Reconcile schema differences before following the deploy order in the forward SQL.
 
+### Repository allowlist audit
+
+The reported live attempt reached the callable-routine check after the required-table and exposed-relation checks. The reported exception named `save_walkin_invoice(text,text,date,jsonb,integer,integer,integer,public.payment_method)`. The revised migration recognizes this single overload, saves its original definition and client grants in the rollback journal, and replaces its first guard. The original patient lookup and fully paid invoice write are preserved. The legacy procedure stores the amount paid on `walkin_invoices`. The current Invoices screen reads that history and sends new saves to `save_visit_invoice`. [Invoice directory](src/routes/_app/invoices.tsx) · [Current invoice writer](src/lib/visit-invoices.ts#L38)
+
+The scan covered the Drizzle schema, migration SQL and snapshot, every checked-in `lovable-*.sql` draft, generated Supabase types, app table and RPC calls, and the keep-alive workflow. It found no further unlisted client-callable object outside the exceptions and migration-created objects below.
+
+| Objects found | Migration coverage |
+| --- | --- |
+| `profiles`, `user_roles`, `services`, `slots`, `patients`, `treatment_plans`, `appointments`, `payments`, `expenses`, `staff`, `attendance`, `salaries`, `invoices`, `walkin_invoices`, `visit_invoices`, `staff_salary_rates`, `staff_advances`, `app_settings`, `appointment_balance`, and optional `visit_invoice_note_requests` | All are included in the relation allowlist and rollback capture when present. |
+| `book_appointment`, `receive_appointment_payment`, `set_appointment_billing`, `set_appointment_extras`, `set_appointment_stage`, `get_or_create_invoice`, `save_walkin_invoice`, both `save_visit_invoice` overloads, `update_visit_invoice`, `set_app_settings`, `save_staff_profile`, `record_staff_advance`, `create_staff_salary` and `mark_staff_salary_paid` | All are listed for guard replacement and rollback capture. |
+| `has_role`, `is_active_user`, `create_clinic_profile`, `delete_clinic_record` and `deactivate_expense` | These are captured too. The forward SQL revokes the client grant on `has_role` and replaces the other definitions explicitly. |
+| `auth_user_create_clinic_profile` on `auth.users`, `payment_append_only_guard` on `payments`, the per-table `*_touch_updated_at` triggers on the 12 Drizzle tables above, and the newer triggers `set_visit_invoice_insert_description`, `check_invoiced_appointment_payment` and `check_invoiced_appointment_amounts` | Trigger-returning helpers are excluded from the callable RPC check. Their functions are `create_clinic_profile`, `guard_payment_mutation`, `touch_updated_at` and the three newer trigger names. Only the original Auth profile trigger function references `user_roles`. The forward SQL replaces that bootstrap implementation and verifies the Auth and payment triggers are enabled. |
+| `ping()`, `btree_gist` objects and `auth.users` | `ping()` has its keep-alive exception. Extension-owned objects are excluded by catalog ownership and `auth.users` lies outside the public relation check. |
+| `clinic_permission_catalog`, `clinic_user_permissions`, `clinic_staff_base_salary`, `clinic_treatment_plan_prices`, `clinic_is_owner`, `clinic_has_permission`, `clinic_require_permission`, `set_clinic_user_access`, `clinic_set_appointment_status`, `clinic_create_treatment_plan`, `clinic_dashboard_counts`, `guard_clinic_owner_access`, `guard_clinic_owner_role`, `guard_clinic_owner_profile`, and the private journal tables `clinic_permissions_rollback.state` and `clinic_permissions_rollback.restore_sql` | The migration creates these after preflight. The rollback removes them. |
+
+The original role references appear in the Drizzle policies already listed above, the two payroll read policies, `has_role` itself, the Auth profile bootstrap, the historical booking and payment routines, the supplied walk-in RPC, the four payroll RPCs, the checked-in visit-save wrapper and invoice-edit RPC, and the two record-control drafts. The forward SQL drops the old policies and updates those authorization paths. Its direct `user_roles` reads and writes support membership, owner protection, permission lookup and user administration. The app reads roles for sign-in and the Owner’s user list. The generated `has_role` entry is a type declaration. [Drizzle roles and policies](drizzle/migrations/0000_evergrace_clinic_schema.sql#L36) · [Payroll](lovable-staff-payroll.sql) · [Invoice edits](lovable-invoice-edits.sql) · [Record controls](lovable-settings-phase-1.sql) · [App session lookup](src/lib/auth.ts#L18) · [Owner user list](src/components/clinic-users.tsx#L24)
+
+The repository has the historical ten-argument `book_appointment` body. The migration expects the live eleven-argument version. The deployed bodies for that version, `set_appointment_billing`, `set_appointment_extras`, `set_appointment_stage`, `get_or_create_invoice`, the original eleven-argument `save_visit_invoice`, `set_app_settings` and `ping()` still need catalog verification. The reported preflight failure occurred before the exact signature, owner and guard checks. [Historical booking body](drizzle/migrations/0000_evergrace_clinic_schema.sql#L104) · [Generated routine signatures](src/integrations/supabase/types.ts#L609) · [Installment RPC contract](lovable-invoice-installments.md) · [Keep-alive workflow](.github/workflows/keep-alive.yml)
+
 ### Read-only Lovable catalog audit
 
 These queries return policy, schema, privilege and routine metadata. They can run independently of the migration. Inspect any extra API-exposed schemas in Lovable alongside `public`, `storage` and `realtime`.
 
 ```sql
 begin read only;
+
+select current_user as migration_role;
 
 select schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
 from pg_policies
@@ -108,16 +129,21 @@ where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'f')
 order by c.relname, a.attnum;
 
 select p.oid::regprocedure as routine, pg_get_userbyid(p.proowner) as owner, p.prosecdef,
+  has_function_privilege('anon', p.oid, 'execute') as anon_execute,
+  has_function_privilege('authenticated', p.oid, 'execute') as authenticated_execute,
+  p.prosrc ~* '\m(has_role|user_roles)\M' as mentions_legacy_roles,
   p.proconfig, p.proacl, pg_get_functiondef(p.oid) as definition
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-where n.nspname = 'public' and p.prokind in ('f', 'p')
+where p.prokind in ('f', 'p')
+  and (n.nspname = 'public' or p.prosrc ~* '\m(has_role|user_roles)\M')
   and not exists (
     select 1 from pg_depend d where d.classid = 'pg_proc'::regclass
       and d.objid = p.oid and d.deptype = 'e'
   )
 order by p.proname, p.oid;
 
-select t.tgrelid::regclass as relation, t.tgenabled, pg_get_triggerdef(t.oid, true) as definition
+select t.tgrelid::regclass as relation, t.tgenabled, pg_get_triggerdef(t.oid, true) as definition,
+  t.tgfoid::regprocedure as trigger_function, pg_get_functiondef(t.tgfoid) as function_definition
 from pg_trigger t join pg_class c on c.oid = t.tgrelid
 join pg_namespace n on n.oid = c.relnamespace
 where not t.tgisinternal and (n.nspname = 'public' or (n.nspname = 'auth' and c.relname = 'users'))
@@ -151,6 +177,7 @@ Use one Owner, one Manager and one Staff account in a staging project seeded wit
 | --- | --- |
 | Owner and user provisioning | Owner can create Staff and Managers, inspect the list, assign and revoke grants, and toggle active status. Direct client inserts, updates and deletes on roles and grants and updates of `profiles.is_active` fail for all JWTs. Manager and Staff fail both the Worker create endpoint and `set_clinic_user_access`. Test an Auth provisioning failure, a stale access revision, and two saves using the same revision. The losing save leaves access consistent. Owner self-demotion, self-deactivation, role deletion and account deletion fail. Test promotion last and confirm the promoted role is protected. |
 | Manager defaults | Confirm the same grants on a migrated Manager and a newly provisioned Manager. Book a priced visit, set its price and discount, create a priced plan, complete or cancel an appointment through the status RPC, receive payments, save and edit invoices, record salary entries or advances, mark attendance and log expenses. Confirm denied direct status writes, payment voids, payroll edits, expense list/edit/delete, patient and staff deletes, clinic settings writes and user administration. |
+| Legacy paid walk-in save | Call the eight-argument `save_walkin_invoice` with all three creation grants and verify a fully paid legacy row, including reuse of a patient with the same normalized phone. Remove each grant in turn while retaining the other two. Expect `42501` and no writes each time. Try inactive and anonymous callers. With all grants, verify partial payment still fails before any write. After rollback, compare the RPC definition and client execute grants with the catalog captured before migration. |
 | Staff and per-action isolation | Verify empty default data access and no write RPCs. Give Staff only `patients.view` and verify reads with inserts, updates and deletes denied. Add `patients.edit` and verify an edit with create/delete still denied. Repeat for the supported action flags in the table. Test expense Create without View, both attendance write paths, and one lower-role user with delegated Settings, including denied access to user management. |
 | Financial isolation | Staff receive no financial rows or values by default. Query `appointments.total_amount`, `appointments.discount_amount`, `staff.base_salary` and `treatment_plans.total_price` directly, by wildcard and via embeds. Give Staff Billing View alone, then Staff View with Payroll View in a separate check. Each grants access to its guarded financial views. Grant only Invoice View and confirm it exposes invoice rows while separate payment history stays denied. Grant only Dashboard View and verify operational counts with zero financial access. |
 | RPC and delete bypasses | Call every RPC in the migration directly, with a valid known ID and the corresponding permission omitted. Expect `42501` or zero changed rows for RLS writes. With Patients Create and Billing View, check that a zero-price plan succeeds and a nonzero-priced plan fails until Billing Edit is granted. Cover both invoice-save signatures, a nonzero advance on booking or billing edit, standalone invoice creation, saving gender, staff profile edits with a rate, payroll actions and direct ledger edits. Verify a valid payment void retains history, overpayment is rejected, an invoice retry creates no extra payment, an appointment cancellation needs Delete, and linked patients and staff fail deletion with `23503` even with Delete granted. Verify a permitted unlinked delete and a retained deactivated expense. |

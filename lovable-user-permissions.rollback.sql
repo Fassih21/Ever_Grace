@@ -27,6 +27,15 @@ begin
   if not exists (select 1 from clinic_permissions_rollback.restore_sql where phase = 22) then
     raise exception 'The rollback journal is incomplete';
   end if;
+  -- Replay the saved definition and client grants for the existing walk-in RPC.
+  if not exists (
+    select 1 from clinic_permissions_rollback.state s
+    cross join lateral unnest(s.routine_signatures) saved(signature)
+    where s.id = 1 and to_regprocedure(saved.signature) =
+      to_regprocedure('public.save_walkin_invoice(text,text,date,jsonb,integer,integer,integer,public.payment_method)')
+  ) then
+    raise exception 'The rollback journal is missing the original save_walkin_invoice signature';
+  end if;
 end;
 $$;
 

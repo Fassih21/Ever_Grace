@@ -1,96 +1,48 @@
-# CLAUDE.md — Evergrace Clinic System
+# Evergrace Clinic handoff
 
-Read this first. Project = clinic management web app for **Evergrace Aesthetics Clinic** (skin clinic: Hydra Facial, Laser, PRP, Chemical Peel; Township, Block 8, Sector B1, Lahore). Built by Fassih (GenZ Developerz) for a paying client. Based on the Neo Khata / GymKhata pattern. Scaffolded in Lovable, now maintained as a normal GitHub repo.
+Evergrace Aesthetics Clinic is a private clinic management app for a Lahore skin clinic, built by Fassih (GenZ Developerz). Use this as a map. Read the relevant files for implementation and check Lovable for live database behavior.
 
-> **Accuracy note:** This file is a best-effort summary, NOT 100% accurate. Code, DB and deployment may have changed since it was written. Always verify against the actual files (`src/`, `package.json`, `wrangler.jsonc`, `drizzle/`) before acting, and trust the code over this file. If something here conflicts with the code, follow the code and tell the user.
+## Current state
 
-## Working rules (user preferences)
-- User writes Roman Urdu. Reply short and precise, max ~3 lines after each step. No long explanations or summaries.
-- Do NOT rewrite the whole project. Give only changed files with their paths.
-- One phase at a time. Say "Phase X done" and wait.
-- Ask questions only if blocked; otherwise assume and state the assumption in one line.
-- Give 3-4 short test steps per phase.
-- Mobile first, must also look good on laptop.
+- Work on `Feat/evergrace-revamp`. Commit `35172bc` adds the permissions UI and Worker. Local `main` has a separate calendar commit, `930e1f4`.
+- **The permissions migration is pending.** The first live run reported an extra callable routine, `save_walkin_invoice`, and rolled back. The revised SQL recognizes the exact eight-argument overload, replaces its leading role check, and journals its original definition and client grants for rollback. Review the remaining live RPC signatures, owners and bodies before following the deployment order. [Forward SQL](lovable-user-permissions.review.sql) · [Rollback SQL](lovable-user-permissions.rollback.sql) · [Catalog audit and deployment order](lovable-user-permissions-review.md)
+- Visit invoice saves rely on `visit_invoices`, `save_visit_invoice`, slotless appointment support and `appointment_balance.has_invoice`. Use the installment contract and the catalog audit when verifying the hosted definitions. [Installment database contract](lovable-invoice-installments.md)
+- `android/`, `capacitor/` and `evergrace-debug.apk` are local, untracked Android wrapper/build files. The wrapper loads the hosted web app. Keep Git staging scoped to the task.
 
-## Stack
-- TanStack Start (React 19, file routes in `src/routes`, `routeTree.gen.ts` is generated — never edit)
-- TanStack Query for all data, Tailwind v4 + shadcn/ui (`src/components/ui`), lucide-react, sonner toasts
-- Supabase client (`@supabase/supabase-js`) against Lovable Cloud (Supabase under the hood)
-- `jspdf` for invoice PDFs (dynamic import in `src/lib/invoice.ts`)
-- Vite 8, vitest, eslint, prettier. Scripts: `dev`, `build`, `test`, `lint`
-- Fonts/theme: serif headings (`.serif`), jade `#2f7d6b`, dark sidebar `#14211f`, red due `#b4443a`
+## Working rules
 
-## Origin and code flow
-- Scaffold was generated once in Lovable, then **downloaded as zip and pushed manually to GitHub** (`Ever_Grace`, main). Code is now maintained outside Lovable. There is NO live two-way code sync: Lovable editor will not see repo changes, so never assume it does.
-- Repo README/AGENTS contain a Lovable block (leftover from scaffold). Ignore its sync warnings, but history rewriting (force push/rebase) is still bad practice.
-- Day-to-day flow: edit code locally -> `npm run build` -> push to GitHub -> Cloudflare deploys.
+- Follow [AGENTS.md](AGENTS.md) for Lovable-managed database changes, generated files, secrets and connected-branch history. Use Lovable for schema changes. Treat `drizzle/` as a historical snapshot and `src/integrations/supabase/types.ts` as generated types that may lag the live schema (e.g. `on_hold`, stages, extra services, settings and newer invoice fields). Keep generated files intact, including `src/routeTree.gen.ts`.
+- User often writes in Roman Urdu. Reply briefly, give changed paths, and ask only when blocked. For agreed phases, give 3–4 short verification steps and pause at each phase boundary. Keep changes scoped and layouts usable on phones and laptops.
 
-## Database (Lovable Cloud)
-- Backend DB still lives in the original Lovable project (Supabase under the hood, `*.lovable.cloud`, project id `tpstayfnfukspmzzzhip`). Code talks to it via `SUPABASE_URL` + publishable key.
-- Schema changes are NOT done from this repo. Do not add `supabase/migrations/` or edit `drizzle/`. Give the user SQL (single idempotent, short comments) or a Lovable prompt, and the user applies it in the Lovable project. `drizzle/migrations/0000_...sql` is only a reference snapshot and may lag the live DB.
-- Do not edit auto-generated files (`routeTree.gen.ts`, `integrations/supabase/types.ts`, `drizzle/schema.ts`). After a schema change, `types.ts` must be regenerated/updated by the user.
-- Secrets: never commit secret values.
+## Stack, entry points and ops
 
-## Deployment
-- Hosted on **Cloudflare Workers** (project `ever-grace`, `wrangler.jsonc`, `nodejs_compat`). Live URL: `ever-grace.webstudio880.workers.dev`.
-- Build output: `.output/server/index.mjs` + `.output/public` (assets binding `ASSETS`).
-- `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` are in `wrangler.jsonc` `vars` (publishable key only).
-- `.github/workflows/keep-alive.yml`: every 3 days pings DB via RPC `ping` (repo secrets `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`) so the free DB does not pause.
+- React 19 + TanStack Start/Router (file routes), TanStack Query, Vite 8, Tailwind v4/shadcn, Lucide, Sonner and client-side jsPDF. `src/routes/__root.tsx` is the root shell, `src/router.tsx` creates the router/query client, and `src/styles.css` defines the theme. Branding assets are under `public/`.
+- `npm ci`, `npm run dev`, `npm test`, `npm run build`, `npm run lint`. Typecheck and all 30 tests passed for the walk-in revision. The SQL tests check the supplied guard and reject a late or nested guard without applying the migration. The Worker build passed for the permissions implementation. `src/lib/clinic-db.ts` describes the migration contract, including `on_hold`, alongside the generated Supabase types. The Lovable preset in `vite.config.ts` wires Start, React, Tailwind and Nitro. [SQL regression tests](src/test/user-permissions-sql.test.ts)
+- Cloudflare Workers app `ever-grace` at `ever-grace.webstudio880.workers.dev`. `wrangler.jsonc` points at `.output/server/index.mjs` and serves `.output/public` through `ASSETS`. `src/server.ts` wraps SSR error handling. Browser config uses `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`; Worker/server config uses the unprefixed names. User-admin functions need server-only `SUPABASE_SERVICE_ROLE_KEY`. `.github/workflows/keep-alive.yml` calls the Lovable Cloud `ping` RPC on a three-day schedule and on demand.
 
-## Auth and roles
-- Email/password, private (no public signup). Roles enum: `owner`, `manager`. `profiles` (full_name, is_active) + `user_roles`.
-- `src/lib/auth.ts` `useMe()` loads profile + role; inactive or role-less users are signed out.
-- `src/routes/_app.tsx` = protected layout (sidebar desktop, nav mobile). Owner-only pages: Dashboard, Settings (`OwnerOnly` wrapper + NAV `owner: true`).
-- Owner creates managers / toggles active via server functions in `src/lib/users.functions.ts` (`createManager`, `setUserActive`).
-- RLS enabled on every table; helper fns `has_role`, `is_active_user`.
+## User permissions
 
-## Database (public schema)
-Tables: `profiles`, `user_roles`, `services` (name, default_price, default_slots 1-3, active), `slots` (label, start/end time, sort_order, active), `patients` (name, phone unique `^03\d{9}$`), `treatment_plans`, `appointments` (patient, service, appt_date, start_slot, slots_count 1-3, total_amount, status, cancel_reason, plan_id), `payments` (append-only, voidable), `expenses`, `staff`, `attendance`, `salaries`.
-Enums: appointment_status (booked, completed, on_hold, cancelled, no_show; `on_hold` exists in live DB, `types.ts` may lag), payment_method (cash, card, bank_transfer), attendance_status, salary_status, treatment_plan_status, clinic_role.
-- No-overlap constraint: two active (booked/completed) appointments cannot share a slot on the same date.
-- View `appointment_balance` (security_invoker): appointment + `paid_total` + `balance` (+ `discount_amount` used by invoices). Use for all due/pending math.
-- `appointments` extra columns (added after scaffold): `discount_amount` int, `extra_service_ids uuid[]` (2nd+ services; first stays in `service_id`), `stage` text (registered, front_desk, received, conducted, approved; default registered).
-- **Price model:** booking creates the appointment with `total_amount = 0` = "price not set". `total_amount` is the NET payable (after discount); `discount_amount` stored separately. Pending (`balance`) only exists once price is set (balance 0 while unpriced). Price/discount/advance are set later via `set_appointment_billing`.
-- RPCs: `book_appointment` (11 named args incl. `p_discount_amount`, `p_total_amount` may be 0; the old overload with `p_discount_amount` last was dropped, two overloads cause "could not choose best candidate"), `set_appointment_billing(p_appointment_id,p_price,p_discount,p_advance,p_method)` (sets net total + discount, optional advance payment), `set_appointment_extras(p_appointment_id,p_service_ids)`, `set_appointment_stage(p_appointment_id,p_stage)`, `receive_appointment_payment`, `has_role`, `is_active_user`, `create_clinic_profile` (trigger on auth user create). Also used by code, defined in live DB (verify in Lovable if missing): `get_or_create_invoice`, `ping`.
-- Trigger `payment_append_only_guard`: payments cannot be edited/deleted, only voided.
-- Money is integer PKR. Timezone for "today" is Asia/Karachi (`todayPK()` in `src/lib/format.ts`).
+- The updated app expects `owner`, `manager` and `staff` with active profiles, one role per account and explicit grants in `clinic_user_permissions`. `src/lib/auth.ts` loads access, `src/routes/_app.tsx` gates the shell and direct routes, and `src/components/clinic-access.tsx` scopes cached data to the signed-in account and its permission revision. The landing page prefers Appointments when visible, then the first available module.
+- Settings → Users is Owner-only. `src/components/clinic-users.tsx` edits roles, permissions and active status. The Worker uses the server-only Auth Admin client to create an identity, then uses the caller's JWT with `set_clinic_user_access` to assign access. Preserve bearer-token attachment and CSRF in `src/start.ts`. Owners have protected full access. Staff start without grants. The Manager preset retains appointment cancellation, visit pricing, payment collection, invoice editing and payroll viewing/creation. [Permission matrix](lovable-user-permissions-review.md#step-2--proposed-design)
 
-## Pages (`src/routes/_app/`)
-- `dashboard.tsx` (owner): revenue/pending/appointment stats (shows first service only).
-- `appointments.index.tsx` / `appointments.$id.tsx`: date on top (default today), hourly slots, click free slot -> `BookForm` (NO price fields; name, phone, one or more services, duration). Row shows "Price not set" until priced. Detail page has `BillingPanel` (price, Rs/% discount, receive now + method, live pending). Cancel frees slot, mark completed.
-- `patients.index.tsx`: tabs Today / All, search, **Add patient dropdown** = the 5 client stage options (Patient registration -> add form; Front Desk, Received sample, Conduct, Approve -> today's queue sheets via `StageQueue`, with waiting counts). Each row has Make invoice. Click row -> patient detail.
-- `patients.$id.tsx`: patient info, visits (service names "A + B", "Set price" button for unpriced visits), payments, receive payment, old `InvoiceDialog`.
-- `pending.tsx`: patients with outstanding balance (unchanged; unpriced appts have balance 0 so they drop out automatically).
-- `settings.tsx` (owner): hub list (Services, Slots, Users + shortcuts to Staff, Expenses); each opens its own section with back button; services have search.
-- `expenses.tsx`, `staff.tsx`, `login.tsx` (logo), `index.tsx`.
+## Routes and data flow
 
-## Key components / libs
-- `components/book-form.tsx` — booking via `book_appointment` with total 0; service picker + **Add** button builds a chip list (first = primary `service_id`, rest saved via `set_appointment_extras`). Plan and default duration follow the primary service.
-- `components/billing-panel.tsx` — sets price/discount/advance via `set_appointment_billing` (default price = sum of service default prices).
-- `components/make-invoice.tsx` — invoice dialog (procedures, qty, discount Rs/%, received + method). Looks up patient appointments by phone; if one is linked, Download/Print first saves billing via `set_appointment_billing` (this is what drives Pending), then builds the PDF. "Not linked" = PDF only. "Hide discount on invoice" checkbox (default ON). Can open blank (name/phone empty).
-- `components/invoice-dialog.tsx` — invoice from DB visits (`get_or_create_invoice`), same hide-discount checkbox.
-- `components/stage-queue.tsx` — `STAGES`, `useStages()` (today's stage map), `StageQueue` sheet (action button advances, Done list with Undo).
-- `lib/invoice.ts` — `CLINIC` constants + `buildInvoicePdf`: logo top-left (`/logo.png`, falls back to text), centered "Invoice" title, Invoice No top-right, date under phone, DATE/TIME column first then SERVICE. `hideDiscount` removes price/discount/amount columns, Subtotal and Discount rows (only Total payable, Paid, Balance). Always prints "Payments can't be refunded in any case."
-- `lib/shared.tsx` — `useSlots`, `useServices`, `useDayAppts`, `useExtras`, `useSvcLabel` (labels "A + B"), `pageAll`, `chip`, `METHODS`; `lib/format.ts` (`money`, dates, `initials`, `normPhone`).
-- Branding in `public/`: `logo.png` (transparent full logo), `logo-mark.png` (sidebar monogram tile), `favicon.png`.
-- Extra-service queries use `(supabase as any)` because `types.ts` does not know the new columns/RPCs (stage, extras); `set_appointment_billing` is typed.
+Paths below are relative to `src/`. Protected pages live in `routes/_app/`.
 
-## History / what was done
-1. Client asked for a full clinic system on the Neo Khata base; Lovable scaffold + feature-by-feature build.
-2. Built: private auth + roles, appointments (slots), patients (merged with booking), payments (append-only), pending, expenses, staff/attendance/salaries, settings, dashboard, PDF invoices, mobile + desktop layouts.
-3. Scaffold downloaded from Lovable and pushed to GitHub; deployed on Cloudflare Workers, DB on Lovable Cloud, keep-alive GitHub Action added.
-4. 19 Nov 2026 client change: Patients page must not show service/paid/due/pending; instead a small **Make invoice** option opening a small invoice form (self-entered data, multiple procedures, discount, print/download, refund line auto-added). Patient click still opens full info. Done (Phase 1).
-5. Nov 2026 changes (client requests), each needs SQL in Lovable first:
-   - Booking without price; price/discount/advance added later in appointment detail or via Make invoice -> `migration.sql` (also drops old `book_appointment` overload, see above).
-   - Multiple services per booking -> `migration2.sql` (`extra_service_ids`, `set_appointment_extras`).
-   - Settings as a hub; logo in sidebar/login/favicon/invoice; invoice layout + hide-discount toggle (code only).
-   - Add patient dropdown with stage workflow (Patient registration, Front Desk, Received sample, Conduct, Approve) -> `migration3.sql` (`stage`, `set_appointment_stage`). Stage meaning was assumed (queue per stage, today only); confirm with client.
-   - Apply order: migration.sql -> migration2.sql -> migration3.sql, then copy code.
+| Route | Behavior and files to open |
+| --- | --- |
+| `/appointments`, `/appointments/$id` | `appointments.index.tsx` shows the date picker, scheduled slots and cancelled rows. `components/book-form.tsx` books 1–3 slots via `book_appointment` with price initially 0. The first service is `service_id`. Further selections use `extra_service_ids` via `set_appointment_extras`. Status changes use `clinic_set_appointment_status`. The Billing panel uses `set_appointment_billing` for price, discount and an optional advance. |
+| `/patients`, `/patients/$id` | `patients.index.tsx` has Today/All, search, registration, stage queues and Make invoice. `components/stage-queue.tsx` advances or undoes today's scheduled visits via `set_appointment_stage` (registered → front_desk → received → conducted → approved). Patient detail gates edits, deletion, payments and invoice actions separately. Plan creation uses `clinic_create_treatment_plan`. |
+| `/invoices` | `invoices.tsx` searches existing patients, starts blank invoices, and re-downloads recent saved visit and legacy walk-in invoices. |
+| `/pending`, `/dashboard` | `pending.tsx` shows one row per visit with a balance, optional patient names and Receive. `dashboard.tsx` shows sales, collections and costs, all-time pending, trends and clinic/staff summaries. Both share `fetchPendingAppointments` in `lib/shared.tsx`. |
+| `/expenses`, `/staff` | Expenses can be Create-only. Staff has independent grants for Team, Attendance and Payroll. Salary reads use the guarded payroll projection. |
+| `/settings` | `settings.tsx` contains services, slots, users, invoice branding/discount defaults, visibility and password change. `lib/settings.ts` merges app defaults with `app_settings` and writes through `set_app_settings`. The reported live rows are the booleans `invoice_hide_discount` and `pending_show_names`. |
 
-## Open / notes
-- Dashboard, Pending and `InvoiceDialog` show only the first service name of multi-service bookings.
-- Stage is not shown on the appointments list or patient pages yet, only inside the Add patient queues.
-- `types.ts` should be regenerated after the SQL changes; `on_hold` type errors in `tsc` are pre-existing.
-- Make-invoice PDFs are not stored (number is local `EVG-YYYYMMDD-xxxx`); add an `invoices` table only if the client wants history.
-- Billing: editing price later via `set_appointment_billing` is blocked if net < already paid.
-- Sidebar label "Patients" unchanged.
+## Billing and invoices
+
+- Money is whole PKR. Use `lib/format.ts` for Asia/Karachi dates and normalized Pakistani phones (`^03[0-9]{9}$`). Methods are `cash`, `card`, `bank_transfer`. `appointments.total_amount` is net payable after `discount_amount`. Use `appointment_balance` for `paid_total` and `balance`. Payments are append-only. Voiding requires `billing.delete` and a reason.
+- `components/make-invoice.tsx` handles procedures, quantities, discounts, date/time, gender and received amount. Download/Print defaults to saving with a valid phone. Link to an eligible visit (defaults to an unpriced, uninvoiced same-day scheduled visit if found), or create a completed walk-in with no schedule slot. PDF-only skips database writes and works without a phone.
+- `lib/visit-invoices.ts` calls `save_visit_invoice` with a stable draft UUID. The database contract is one saved invoice per visit, atomic billing/payment writes, retry safety, prior-payment checks and no payment row for zero received. Subsequent installments use `components/receive-payment.tsx` → `receive_appointment_payment`. Reprints rebuild from stored items and the latest nonvoided payments. If the save RPC is missing, users can still choose PDF-only.
+- `lib/invoice.ts` renders branded PDFs with patient details, payable/paid/pending, discount visibility and the no-refund line. `components/invoice-dialog.tsx` is the older completed-scheduled-visit PDF flow using `get_or_create_invoice`, with the primary service per visit. Historical `walkin_invoices` remain readable and count in dashboard reporting. New visit invoices count through appointments and payments.
+- The revised draft guards the legacy `save_walkin_invoice` RPC with `invoices.create`, `patients.create` and `billing.create` before its fully paid invoice workflow. The app displays the legacy history and saves new invoices via `save_visit_invoice`. [Walk-in RPC audit](lovable-user-permissions-review.md#repository-allowlist-audit)
+- Pending requires `balance > 0` plus any prior nonvoided payment, completed status, or a saved invoice on a booked/on-hold visit. The query falls back to the first two conditions if `has_invoice` is missing. Slotless visits stay in patient history and billing and are excluded from scheduled slots. Monthly sales sum completed appointment net totals and legacy walk-in totals. Collection sums nonvoided payments and legacy walk-in paid amounts. Costs include expenses and paid salaries.
