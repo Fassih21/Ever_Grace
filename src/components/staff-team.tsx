@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,8 +15,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { deleteClinicRecord, LinkedHistoryError } from "@/lib/clinic-records";
 import { fmtDate, todayPK } from "@/lib/format";
 import {
+  deactivateStaff,
   formatPayrollMoney,
   MAX_PAYROLL_AMOUNT,
   refreshPayroll,
@@ -24,16 +27,40 @@ import {
   staffGenderLabel,
   useStaff,
   useStaffSalaryRates,
+  type StaffFormValues,
   type StaffProfile,
   type StaffSalaryRate,
 } from "@/lib/staff-payroll";
 
 const field = "grid gap-1.5 text-sm font-medium";
+type StaffAction = { member: StaffProfile; action: "delete" | "deactivate" };
 
 export function StaffTeam() {
+  const client = useQueryClient();
   const staff = useStaff();
   const salaryRates = useStaffSalaryRates();
   const month = `${todayPK().slice(0, 7)}-01`;
+  const [confirm, setConfirm] = useState<StaffAction | null>(null);
+  const changeStaff = useMutation({
+    mutationFn: ({ member, action }: StaffAction) => action === "delete"
+      ? deleteClinicRecord("staff", member.id)
+      : deactivateStaff(member.id),
+    onSuccess: async (_, { action }) => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["staff"] }),
+        client.invalidateQueries({ queryKey: ["staff-salary-rates"] }),
+        refreshPayroll(client),
+      ]);
+      setConfirm(null);
+      toast.success(action === "delete" ? "Staff member deleted" : "Staff member deactivated");
+    },
+  });
+  const chooseAction = (next: StaffAction) => {
+    changeStaff.reset();
+    setConfirm(next);
+  };
+  const deactivating = confirm?.action === "deactivate";
+  const blocked = confirm?.action === "delete" && changeStaff.error instanceof LinkedHistoryError;
 
   if (staff.isError || salaryRates.isError)
     return (
@@ -91,11 +118,33 @@ export function StaffTeam() {
                   </div>
                 )}
               </div>
-              <StaffProfileDialog staff={member} rates={memberRates} disabled={!canSave} />
+              <div className="flex flex-wrap gap-2">
+                <StaffProfileDialog staff={member} rates={memberRates} disabled={!canSave} />
+                {member.active && <Button type="button" size="sm" variant="outline" aria-label={`Deactivate ${member.name}`} onClick={() => chooseAction({ member, action: "deactivate" })}>Deactivate</Button>}
+                <Button type="button" size="sm" variant="outline" className="text-destructive" aria-label={`Delete ${member.name}`} onClick={() => chooseAction({ member, action: "delete" })}>Delete</Button>
+              </div>
             </div>
           );
         })}
       </div>
+      <ConfirmActionDialog
+        open={confirm !== null}
+        title={deactivating ? "Deactivate staff member?" : "Delete staff member permanently?"}
+        description={confirm && (
+          deactivating
+            ? `${confirm.member.name} attendance roster se hat jayenge. Salary aur attendance history rahegi.`
+            : `${confirm.member.name} ka record permanently delete ho jayega agar koi linked history nahi hai.`
+        )}
+        action={confirm && (blocked
+          ? confirm.member.active ? {
+              label: "Deactivate…",
+              run: () => chooseAction({ member: confirm.member, action: "deactivate" }),
+            } : null
+          : { label: deactivating ? "Deactivate" : "Delete staff member", run: () => changeStaff.mutate(confirm) })}
+        error={changeStaff.error?.message ?? null}
+        pending={changeStaff.isPending}
+        onClose={() => setConfirm(null)}
+      />
     </div>
   );
 }
@@ -163,6 +212,7 @@ function StaffProfileForm({
   });
   const [month, setMonth] = useState(() => todayPK().slice(0, 7));
   const [salaryInput, setSalaryInput] = useState<string | null>(null);
+  const [pendingDeactivation, setPendingDeactivation] = useState<StaffFormValues | null>(null);
   const effectiveMonth = `${month}-01`;
   const existingRate = staff ? salaryRateForMonth(staff, effectiveMonth, rates) : null;
   const salary = salaryInput ?? String(existingRate ?? "");
@@ -184,7 +234,7 @@ function StaffProfileForm({
     event.preventDefault();
     const amount = Number(salary);
     if (!form.name.trim() || save.isPending) return;
-    save.mutate({
+    const changes: StaffFormValues = {
       id,
       isNew: !staff,
       name: form.name.trim(),
@@ -194,7 +244,13 @@ function StaffProfileForm({
       active: form.active,
       salary: amount === existingRate ? null : amount,
       effectiveMonth: staff ? effectiveMonth : null,
-    });
+    };
+    if (staff?.active && !changes.active) {
+      save.reset();
+      setPendingDeactivation(changes);
+      return;
+    }
+    save.mutate(changes);
   }
 
   return (
@@ -279,6 +335,15 @@ function StaffProfileForm({
           {save.isPending ? "Saving…" : "Save"}
         </Button>
       </DialogFooter>
+      <ConfirmActionDialog
+        open={pendingDeactivation !== null}
+        title="Deactivate staff member?"
+        description="Staff member attendance roster se hat jayenge. Salary aur attendance history rahegi."
+        action={pendingDeactivation && { label: "Save and deactivate", run: () => save.mutate(pendingDeactivation) }}
+        error={save.error?.message ?? null}
+        pending={save.isPending}
+        onClose={() => setPendingDeactivation(null)}
+      />
     </form>
   );
 }

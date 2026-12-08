@@ -40,8 +40,10 @@ function Staff() {
 function Attendance() {
   const qc = useQueryClient();
   const [date, setDate] = useState(todayPK());
-  const staff = (useStaff().data ?? []).filter((s) => s.active);
+  const staff = useStaff().data ?? [];
   const att = useQuery({ queryKey: ["att", date], queryFn: async () => (await supabase.from("attendance").select("staff_id,status").eq("work_date", date)).data ?? [] });
+  const attendance = new Map((att.data ?? []).map((row) => [row.staff_id, row.status]));
+  const roster = staff.filter((member) => member.active || attendance.has(member.id));
   const mark = useMutation({
     mutationFn: async (v: { id: string; s: St }) => {
       const { error } = await supabase.from("attendance").upsert({ staff_id: v.id, work_date: date, status: v.s }, { onConflict: "staff_id,work_date" });
@@ -54,12 +56,16 @@ function Attendance() {
     <div className="mt-4">
       <Input type="date" className="mb-3 w-44 bg-card" max={todayPK()} value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
       <div className="overflow-hidden rounded-2xl border bg-card">
-        {!staff.length ? <p className="p-10 text-center text-sm text-muted-foreground">No staff yet. The owner adds staff in the Team tab.</p> : staff.map((s) => {
-          const cur = att.data?.find((a) => a.staff_id === s.id)?.status;
+        {!roster.length ? <p className="p-10 text-center text-sm text-muted-foreground">No staff on this date.</p> : roster.map((s) => {
+          const cur = attendance.get(s.id);
           return (
             <div key={s.id} className="flex flex-wrap items-center gap-3 border-b px-4 py-3 last:border-b-0">
               <div className="min-w-[120px] flex-1 font-semibold">{s.name}</div>
-              <div className="flex flex-wrap gap-2">{STATUS.map(([k, l]) => <button key={k} className={cn(chip(cur === k), "px-3 py-1.5")} onClick={() => mark.mutate({ id: s.id, s: k })}>{l}</button>)}</div>
+              {s.active ? (
+                <div className="flex flex-wrap gap-2">{STATUS.map(([k, l]) => <button key={k} className={cn(chip(cur === k), "px-3 py-1.5")} onClick={() => mark.mutate({ id: s.id, s: k })}>{l}</button>)}</div>
+              ) : (
+                <span className="text-sm text-muted-foreground">{STATUS.find(([key]) => key === cur)?.[1]} · Inactive staff</span>
+              )}
             </div>
           );
         })}

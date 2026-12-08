@@ -119,12 +119,14 @@ function Dashboard() {
     queryFn: async () => {
       const [s, a, sal] = await Promise.all([
         supabase.from("staff").select("id").eq("active", true),
-        supabase.from("attendance").select("status").eq("work_date", sel),
+        supabase.from("attendance").select("staff_id,status").eq("work_date", sel),
         supabase.from("salaries").select("net").eq("status", "pending"),
       ]);
+      const attendance = a.data ?? [];
+      const roster = new Set([...(s.data ?? []).map((member) => member.id), ...attendance.map((row) => row.staff_id)]);
       return {
-        total: s.data?.length ?? 0,
-        present: (a.data ?? []).filter((x) => ["present", "late", "half_day"].includes(x.status)).length,
+        total: roster.size,
+        present: attendance.filter((x) => ["present", "late", "half_day"].includes(x.status)).length,
         owed: (sal.data ?? []).reduce((t, x) => t + x.net, 0),
       };
     },

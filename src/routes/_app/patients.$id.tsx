@@ -5,6 +5,7 @@ import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { PatientGenderSelect } from "@/components/patient-gender-select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -19,7 +20,7 @@ import { chip, useServices, useSvcLabel } from "@/lib/shared";
 import { DEFAULTS, useAppSettings } from "@/lib/settings";
 import { downloadBlob } from "@/lib/invoice";
 import { findVisitInvoice, makeSavedVisitInvoicePdf } from "@/lib/visit-invoices";
-import { fmtDate, money } from "@/lib/format";
+import { fmtDate, money, normPhone } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/patients/$id")({
@@ -134,6 +135,7 @@ function Detail() {
       <h1 className="serif text-2xl md:text-3xl">{p.name}</h1>
       <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
         <span>{p.phone} · {live.length} visit{live.length === 1 ? "" : "s"}</span>
+        <EditPatientDetails key={p.id} patient={p} onSaved={refresh} />
         <label className="flex items-center gap-2">
           Gender
           <PatientGenderSelect
@@ -247,6 +249,73 @@ function Detail() {
     </div>
   );
 }
+
+function EditPatientDetails({
+  patient,
+  onSaved,
+}: {
+  patient: { id: string; name: string; phone: string };
+  onSaved: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState(patient.name);
+  const [phone, setPhone] = useState(patient.phone);
+  const normalizedPhone = normPhone(phone);
+  const validPhone = /^03\d{9}$/.test(normalizedPhone);
+  const dirty = name.trim() !== patient.name || normalizedPhone !== patient.phone;
+  const canSave = Boolean(name.trim()) && validPhone && dirty;
+  const save = useMutation({
+    mutationFn: async (details: { name: string; phone: string }) => {
+      const { error } = await supabase.from("patients").update(details).eq("id", patient.id).select("id").single();
+      if (error?.code === "23505") {
+        throw new Error("Ye phone number kisi aur patient ke naam par registered hai.");
+      }
+      if (error) throw error;
+    },
+    onSuccess: async () => {
+      await onSaved();
+      setOpen(false);
+      toast.success("Patient details saved");
+    },
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => {
+      if (save.isPending) return;
+      if (next) {
+        setName(patient.name);
+        setPhone(patient.phone);
+        save.reset();
+      }
+      setOpen(next);
+    }}>
+      <DialogTrigger asChild><Button size="sm" variant="outline">Edit details</Button></DialogTrigger>
+      <DialogContent aria-describedby={undefined} className="sm:max-w-md">
+        <DialogHeader><DialogTitle>Edit patient details</DialogTitle></DialogHeader>
+        <form className="space-y-4" onSubmit={(event) => {
+          event.preventDefault();
+          if (canSave && !save.isPending) save.mutate({ name: name.trim(), phone: normalizedPhone });
+        }}>
+          <label className="grid gap-1.5 text-sm font-medium">
+            Name
+            <Input required value={name} onChange={(event) => setName(event.target.value)} />
+          </label>
+          <label className="grid gap-1.5 text-sm font-medium">
+            Phone
+            <Input required type="tel" value={phone} aria-invalid={!validPhone} onChange={(event) => setPhone(event.target.value)} />
+            {!validPhone && <span className="text-xs text-muted-foreground">Valid Pakistani mobile number daalein.</span>}
+          </label>
+          {save.error && <p role="alert" className="text-sm text-destructive">{save.error.message}</p>}
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" disabled={save.isPending} onClick={() => setOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={!canSave || save.isPending}>{save.isPending ? "Saving…" : "Save details"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function WalkinList({ id }: { id: string }) {
   const w = useQuery({
     queryKey: ["walkin", id],

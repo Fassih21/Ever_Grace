@@ -75,7 +75,7 @@ function Inner({ target }: { target: InvoiceTarget }) {
       date: fmtDate(date, { day: "numeric", month: "long", year: "numeric" }),
       time: first ? fmtTime(first.start_time, true) : "",
       patient: { name: d.p?.name ?? "", phone: d.p?.phone ?? "", gender: d.p?.gender ?? null },
-      hideDiscount: true,
+      hideDiscount,
       lines: rows.map((x) => ({
         service: d.sv.find((s) => s.id === x.service_id)?.name ?? "Service",
         qty: 1,

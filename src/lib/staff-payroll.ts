@@ -153,7 +153,7 @@ export function salaryAmounts(
   return { base, deductions, advance, net: Math.max(base - deductions - advance, 0) };
 }
 
-type StaffFormValues = {
+export type StaffFormValues = {
   id: string;
   isNew: boolean;
   name: string;
@@ -177,6 +177,11 @@ export async function saveStaffProfile(input: StaffFormValues) {
     p_salary: input.salary,
     p_effective_month: input.effectiveMonth,
   });
+  if (error) throw error;
+}
+
+export async function deactivateStaff(staffId: string) {
+  const { error } = await supabase.from("staff").update({ active: false }).eq("id", staffId).select("id").single();
   if (error) throw error;
 }
 

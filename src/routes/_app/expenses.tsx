@@ -1,13 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import type { Tables } from "@/integrations/supabase/types";
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Calendar } from "@/components/ui/calendar";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useMe } from "@/lib/auth";
+import { deactivateExpense, deleteClinicRecord, LinkedHistoryError } from "@/lib/clinic-records";
 import { METHODS, chip, type Method } from "@/lib/shared";
 import { fmtDate, monthRange, money, todayPK } from "@/lib/format";
 
@@ -18,20 +22,22 @@ export const Route = createFileRoute("/_app/expenses")({
 
 const CATS = ["Rent", "Utilities", "Stock / Products", "Staff", "Maintenance", "Misc"];
 const lbl = "mb-1.5 mt-4 block text-sm text-muted-foreground";
+type Expense = Tables<"expenses"> & { deactivated_at?: string | null };
+type ExpenseAction = { expense: Expense; action: "delete" | "deactivate" };
+
+function refreshExpenses(client: QueryClient) {
+  return Promise.all([
+    client.invalidateQueries({ queryKey: ["expenses"] }),
+    client.invalidateQueries({ queryKey: ["dash"] }),
+  ]);
+}
 
 function Expenses() {
   const qc = useQueryClient();
   const owner = useMe().data?.role === "owner";
   const [month, setMonth] = useState(todayPK().slice(0, 7));
   const [day, setDay] = useState<string | null>(null);
-  const [f, setF] = useState({
-    cat: "",
-    amount: "",
-    method: "cash" as Method,
-    date: todayPK(),
-    note: "",
-  });
-  const amt = Number(f.amount) || 0;
+  const [confirm, setConfirm] = useState<ExpenseAction | null>(null);
   const monthDate = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1);
 
   const pickMonth = (ym: string) => {
@@ -52,28 +58,26 @@ function Expenses() {
         .lte("spent_on", r.end)
         .order("spent_on", { ascending: false });
       if (error) throw error;
-      return data;
+      return data as Expense[];
     },
   });
-  const save = useMutation({
-    mutationFn: async () => {
-      const { error } = await supabase.from("expenses").insert({
-        category: f.cat.trim(),
-        amount: amt,
-        method: f.method,
-        spent_on: f.date,
-        note: f.note.trim() || null,
-      });
-      if (error) throw error;
+  const changeExpense = useMutation({
+    mutationFn: ({ expense, action }: ExpenseAction) => action === "delete"
+      ? deleteClinicRecord("expenses", expense.id)
+      : deactivateExpense(expense.id),
+    onSuccess: async (_, { action }) => {
+      await refreshExpenses(qc);
+      setConfirm(null);
+      toast.success(action === "delete" ? "Expense deleted" : "Expense deactivated");
     },
-    onSuccess: () => {
-      toast.success("Expense added");
-      setF({ ...f, cat: "", amount: "", note: "" });
-      qc.invalidateQueries({ queryKey: ["expenses"] });
-      qc.invalidateQueries({ queryKey: ["dash"] });
-    },
-    onError: (e: Error) => toast.error(e.message),
   });
+  const chooseAction = (next: ExpenseAction) => {
+    changeExpense.reset();
+    setConfirm(next);
+  };
+  const expense = confirm?.expense;
+  const deactivating = confirm?.action === "deactivate";
+  const blocked = confirm?.action === "delete" && changeExpense.error instanceof LinkedHistoryError;
 
   const all = list.data ?? [];
   const shown = day ? all.filter((e) => e.spent_on === day) : all;
@@ -90,65 +94,7 @@ function Expenses() {
       <div className="mt-5 grid gap-5 lg:grid-cols-[380px_1fr]">
         <div className="self-start rounded-2xl border bg-card p-5">
           <h2 className="text-lg font-semibold">Add expense</h2>
-          <span className={lbl}>Category</span>
-          <div className="mb-2 flex flex-wrap gap-2">
-            {CATS.map((c) => (
-              <button
-                key={c}
-                type="button"
-                className={chip(f.cat === c)}
-                onClick={() => setF({ ...f, cat: c })}
-              >
-                {c}
-              </button>
-            ))}
-          </div>
-          <Input
-            placeholder="or type a category"
-            value={f.cat}
-            onChange={(e) => setF({ ...f, cat: e.target.value })}
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <span className={lbl}>Amount (Rs)</span>
-              <Input
-                inputMode="numeric"
-                value={f.amount}
-                onChange={(e) => setF({ ...f, amount: e.target.value.replace(/\D/g, "") })}
-              />
-            </div>
-            <div>
-              <span className={lbl}>Date</span>
-              <Input
-                type="date"
-                max={todayPK()}
-                value={f.date}
-                onChange={(e) => setF({ ...f, date: e.target.value })}
-              />
-            </div>
-          </div>
-          <span className={lbl}>Paid by</span>
-          <div className="flex flex-wrap gap-2">
-            {METHODS.map((m) => (
-              <button
-                key={m.v}
-                type="button"
-                className={chip(f.method === m.v)}
-                onClick={() => setF({ ...f, method: m.v })}
-              >
-                {m.l}
-              </button>
-            ))}
-          </div>
-          <span className={lbl}>Note (optional)</span>
-          <Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
-          <Button
-            className="mt-5 w-full"
-            disabled={!f.cat.trim() || amt <= 0 || !f.date || save.isPending}
-            onClick={() => save.mutate()}
-          >
-            Save expense
-          </Button>
+          <ExpenseForm />
         </div>
         {owner && (
           <div className="self-start overflow-hidden rounded-2xl border bg-card">
@@ -214,13 +160,14 @@ function Expenses() {
               shown.map((e) => (
                 <div
                   key={e.id}
-                  className="flex items-center gap-3 border-b px-4 py-3 text-sm last:border-b-0"
+                  className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-3 text-sm last:border-b-0"
                 >
                   <div className="w-20 text-muted-foreground">
                     {fmtDate(e.spent_on, { day: "numeric", month: "short" })}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="font-medium">{e.category}</div>
+                    {e.deactivated_at && <div className="text-xs text-muted-foreground">Inactive</div>}
                     {e.note && (
                       <div className="truncate text-xs text-muted-foreground">{e.note}</div>
                     )}
@@ -229,12 +176,133 @@ function Expenses() {
                     {e.method.replace("_", " ")}
                   </div>
                   <div className="w-24 text-right font-semibold">{money(e.amount)}</div>
+                  <div className="ml-auto flex gap-2">
+                    <EditExpense expense={e} />
+                    <Button type="button" size="sm" variant="outline" className="text-destructive" aria-label={`Delete expense ${e.category}`} onClick={() => chooseAction({ expense: e, action: "delete" })}>
+                      Delete
+                    </Button>
+                  </div>
                 </div>
               ))
             )}
           </div>
         )}
       </div>
+      {owner && (
+        <ConfirmActionDialog
+          open={confirm !== null}
+          title={deactivating ? "Deactivate expense?" : "Delete expense permanently?"}
+          description={expense && (
+            <>
+              {expense.category} · {money(expense.amount)} · {fmtDate(expense.spent_on, { day: "numeric", month: "short", year: "numeric" })}.{" "}
+              {deactivating ? "Expense history aur reports mein rahega." : "Expense history aur totals se hat jayega."}
+            </>
+          )}
+          action={confirm && (blocked
+            ? confirm.expense.deactivated_at ? null : {
+                label: "Deactivate…",
+                run: () => chooseAction({ expense: confirm.expense, action: "deactivate" }),
+              }
+            : { label: deactivating ? "Deactivate expense" : "Delete expense", run: () => changeExpense.mutate(confirm) })}
+          error={changeExpense.error?.message ?? null}
+          pending={changeExpense.isPending}
+          onClose={() => setConfirm(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function EditExpense({ expense }: { expense: Expense }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild><Button type="button" size="sm" variant="outline" aria-label={`Edit expense ${expense.category}`}>Edit</Button></DialogTrigger>
+      <DialogContent aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
+        <DialogHeader><DialogTitle>Edit expense</DialogTitle></DialogHeader>
+        {open && <ExpenseForm expense={expense} onClose={() => setOpen(false)} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ExpenseForm({ expense, onClose }: { expense?: Expense; onClose?: () => void }) {
+  const client = useQueryClient();
+  const [values, setValues] = useState(() => ({
+    category: expense?.category ?? "",
+    amount: String(expense?.amount ?? ""),
+    method: expense?.method ?? ("cash" as Method),
+    date: expense?.spent_on ?? todayPK(),
+    note: expense?.note ?? "",
+  }));
+  const amount = Number(values.amount);
+  const valid = Boolean(values.category.trim() && values.date) && Number.isInteger(amount) && amount > 0 && amount <= 2_147_483_647;
+  const save = useMutation({
+    mutationFn: async () => {
+      const row = {
+        category: values.category.trim(),
+        amount,
+        method: values.method,
+        spent_on: values.date,
+        note: values.note.trim() || null,
+      };
+      const { error } = expense
+        ? await supabase.from("expenses").update(row).eq("id", expense.id).select("id").single()
+        : await supabase.from("expenses").insert(row);
+      if (error) throw error;
+    },
+    onSuccess: async () => {
+      await refreshExpenses(client);
+      toast.success(expense ? "Expense updated" : "Expense added");
+      if (onClose) onClose();
+      else setValues((current) => ({ ...current, category: "", amount: "", note: "" }));
+    },
+  });
+
+  return (
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      if (valid && !save.isPending) save.mutate();
+    }}>
+      <span className={lbl}>Category</span>
+      <div className="mb-2 flex flex-wrap gap-2">
+        {CATS.map((category) => (
+          <button key={category} type="button" className={chip(values.category === category)} aria-pressed={values.category === category}
+            onClick={() => setValues({ ...values, category })}>{category}</button>
+        ))}
+      </div>
+      <Input aria-label="Category" placeholder="or type a category" value={values.category}
+        onChange={(event) => setValues({ ...values, category: event.target.value })} />
+      <div className="grid grid-cols-2 gap-3">
+        <label>
+          <span className={lbl}>Amount (Rs)</span>
+          <Input inputMode="numeric" value={values.amount}
+            onChange={(event) => setValues({ ...values, amount: event.target.value.replace(/\D/g, "") })} />
+        </label>
+        <label>
+          <span className={lbl}>Date</span>
+          <Input type="date" max={values.date === expense?.spent_on ? undefined : todayPK()} value={values.date}
+            onChange={(event) => setValues({ ...values, date: event.target.value })} />
+        </label>
+      </div>
+      <span className={lbl}>Paid by</span>
+      <div className="flex flex-wrap gap-2">
+        {METHODS.map((method) => (
+          <button key={method.v} type="button" className={chip(values.method === method.v)} aria-pressed={values.method === method.v}
+            onClick={() => setValues({ ...values, method: method.v })}>{method.l}</button>
+        ))}
+      </div>
+      <label>
+        <span className={lbl}>Note (optional)</span>
+        <Input value={values.note} onChange={(event) => setValues({ ...values, note: event.target.value })} />
+      </label>
+      {save.error && <p role="alert" className="mt-3 text-sm text-destructive">{save.error.message}</p>}
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
+        {onClose && <Button type="button" variant="outline" disabled={save.isPending} onClick={onClose}>Cancel</Button>}
+        <Button type="submit" className={onClose ? undefined : "w-full"} disabled={!valid || save.isPending}>
+          {save.isPending ? "Saving…" : expense ? "Save changes" : "Save expense"}
+        </Button>
+      </div>
+    </form>
   );
 }

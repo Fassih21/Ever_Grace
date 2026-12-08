@@ -8,8 +8,8 @@ import { todayPK } from "@/lib/format";
 import { buildSalarySlipPdf, type SalarySlip } from "@/lib/salary-slip";
 import type { SalaryEntry, StaffProfile } from "@/lib/staff-payroll";
 
-const mock = vi.hoisted(() => ({ rpc: vi.fn(), download: vi.fn(), print: vi.fn() }));
-vi.mock("@/integrations/supabase/client", () => ({ supabase: { rpc: mock.rpc } }));
+const mock = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), download: vi.fn(), print: vi.fn() }));
+vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: mock.from, rpc: mock.rpc } }));
 vi.mock("@/lib/salary-slip", async (original) => ({
   ...(await original<typeof import("@/lib/salary-slip")>()),
   downloadSalarySlip: mock.download,
@@ -187,6 +187,53 @@ it("cancels unsaved staff edits and submits the selected effective month", async
       }),
     ),
   );
+});
+
+it("confirms a staff deletion and offers a separately confirmed deactivation when history blocks it", async () => {
+  const message = "Is staff member ki salary history hai. Delete nahi ho sakta. Deactivate karein.";
+  mock.rpc.mockResolvedValueOnce({ error: { code: "23503", message } });
+  const update = vi.fn();
+  const eq = vi.fn();
+  const select = vi.fn();
+  mock.from.mockReturnValue({ update });
+  update.mockReturnValue({ eq });
+  eq.mockReturnValue({ select });
+  select.mockReturnValue({ single: async () => ({ error: null }) });
+  render(
+    <QueryClientProvider client={queries()}>
+      <StaffTeam />
+    </QueryClientProvider>,
+  );
+
+  click("Delete Sara Khan");
+  click("Cancel");
+  expect(mock.rpc).not.toHaveBeenCalled();
+
+  click("Delete Sara Khan");
+  click("Delete staff member");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(mock.rpc).toHaveBeenCalledWith("delete_clinic_record", { p_table: "staff", p_id: staff.id });
+
+  click("Deactivate…");
+  expect(screen.getByRole("alertdialog", { name: "Deactivate staff member?" })).toBeInTheDocument();
+  expect(update).not.toHaveBeenCalled();
+  click("Deactivate");
+  await waitFor(() => expect(update).toHaveBeenCalledWith({ active: false }));
+  expect(eq).toHaveBeenCalledWith("id", staff.id);
+});
+
+it("requires confirmation when saving a staff edit with Active switched off", async () => {
+  render(
+    <QueryClientProvider client={queries()}>
+      <StaffTeam />
+    </QueryClientProvider>,
+  );
+  click("Edit Sara Khan");
+  fireEvent.click(screen.getByRole("switch", { name: "Active staff member" }));
+  click("Save");
+  expect(mock.rpc).not.toHaveBeenCalled();
+  click("Save and deactivate");
+  await waitFor(() => expect(mock.rpc).toHaveBeenCalledWith("save_staff_profile", expect.objectContaining({ p_active: false })));
 });
 
 it("renders the clinic logo and payroll fields in a printable PDF", async () => {
