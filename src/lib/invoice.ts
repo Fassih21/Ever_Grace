@@ -1,4 +1,4 @@
-import { addClinicPdfHeader, clinicPdf } from "./clinic-pdf";
+import { addClinicPdfAddress, addClinicPdfHeader, clinicPdf } from "./clinic-pdf";
 import { fetchSettings } from "./settings";
 import { money } from "./format";
 
@@ -31,16 +31,24 @@ export async function buildInvoicePdf(d: InvoiceData): Promise<Blob> {
 
   // ---- patient details
   doc.setFontSize(9.5); color(INK);
-  const detail = (label: string, value: string) => {
-    doc.setFont("helvetica", "bold"); doc.text(label, M, y);
-    const x = M + doc.getTextWidth(label) + 2;
-    doc.setFont("helvetica", "normal"); doc.text(value || "-", x, y);
-    y += 5.5;
+  const rightColumnX = 118;
+  const detail = (label: string, value: string, x: number, maxX: number) => {
+    doc.setFont("helvetica", "bold"); doc.text(label, x, y);
+    const valueX = x + doc.getTextWidth(label) + 2;
+    doc.setFont("helvetica", "normal");
+    const lines: string[] = doc.splitTextToSize(value || "-", maxX - valueX);
+    doc.text(lines, valueX, y);
+    return lines.length;
   };
-  detail("Name:", d.patient.name);
-  detail("Gender:", d.patient.gender?.trim().replace(/^./, (c) => c.toUpperCase()) ?? "");
-  detail("Contact Number:", d.patient.phone);
-  detail("Date and Time:", d.time ? `${d.date}, ${d.time}` : d.date);
+  const detailRow = (a: [string, string], b: [string, string]) => {
+    const used = Math.max(detail(a[0], a[1], M, rightColumnX - 4), detail(b[0], b[1], rightColumnX, R));
+    y += used * 4.5 + 2;
+  };
+  detailRow(["Name:", d.patient.name], ["Contact Number:", d.patient.phone]);
+  detailRow(
+    ["Gender:", d.patient.gender?.trim().replace(/^./, (c) => c.toUpperCase()) ?? ""],
+    ["Date and Time:", d.time ? `${d.date}, ${d.time}` : d.date],
+  );
   y += 4.5;
 
   // ---- items
@@ -135,7 +143,8 @@ export async function buildInvoicePdf(d: InvoiceData): Promise<Blob> {
   doc.setFont("helvetica", "bold"); doc.setFontSize(10); color(RED);
   doc.text("Payments can't be refunded in any case.", W / 2, 278, { align: "center" });
   doc.setFont("helvetica", "normal"); doc.setFontSize(10); color(MUT);
-  doc.text(cfg.invoice_footer, W / 2, 285, { align: "center" });
+  doc.text(cfg.invoice_footer, W / 2, 284, { align: "center" });
+  addClinicPdfAddress(doc, cfg, 290);
   return doc.output("blob");
 }
 

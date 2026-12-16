@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Evergrace</string>
+    <string name="title_activity_main">Evergrace</string>
+    <string name="package_name">com.evergrace.clinic</string>
+    <string name="custom_url_scheme">com.evergrace.clinic</string>
+</resources>

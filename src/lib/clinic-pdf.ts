@@ -44,32 +44,28 @@ export async function addClinicPdfHeader(doc: jsPDF, title: string, settings: Ap
   if (logo) doc.addImage(logo.data, "PNG", left, top, logoWidth, logoHeight);
 
   const nameX = logo ? left + logoWidth + 4 : left;
-  const contactWidth = 58;
   const clinicName = settings.clinic_name?.trim() || DEFAULTS.clinic_name;
+  const nameSize = 28;
   doc.setFont("times", "bold");
-  doc.setFontSize(17);
+  doc.setFontSize(nameSize);
   doc.setTextColor(...ink);
   const nameWidth = doc.getTextWidth(clinicName);
-  const maxNameWidth = right - contactWidth - nameX - 5;
-  if (nameWidth > maxNameWidth) doc.setFontSize((17 * maxNameWidth) / nameWidth);
-  doc.text(clinicName, nameX, top + 14);
+  const maxNameWidth = right - nameX;
+  if (nameWidth > maxNameWidth) doc.setFontSize((nameSize * maxNameWidth) / nameWidth);
+  doc.text(clinicName, nameX, top + 11);
 
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(9);
+  doc.setFontSize(11);
   doc.setTextColor(...muted);
-  doc.text("Skin Care Clinic", nameX, top + 19);
+  doc.text("Skin Care Clinic", nameX, top + 17);
 
-  const address = settings.clinic_address?.trim();
-  const addressLines: string[] = address ? doc.splitTextToSize(address, contactWidth) : [];
   const phone = settings.clinic_phone?.trim() || DEFAULTS.clinic_phone;
   const email = settings.clinic_email?.trim() || DEFAULTS.clinic_email;
-  let contactY = top + 6;
-  for (const value of [...addressLines, phone, email]) {
-    doc.text(value, right, contactY, { align: "right" });
-    contactY += 4.5;
-  }
+  doc.setFontSize(10);
+  doc.text(phone, nameX, top + 23);
+  doc.text(email, nameX, top + 28);
 
-  const titleY = Math.max(top + 40, contactY + 4);
+  const titleY = top + 40;
   doc.setFont("times", "normal");
   doc.setFontSize(20);
   doc.setTextColor(...jade);
@@ -80,4 +76,14 @@ export async function addClinicPdfHeader(doc: jsPDF, title: string, settings: Ap
   doc.line(mid + halfTitle + 5, titleY, right, titleY);
   doc.text(title, mid, titleY + 2.5, { align: "center" });
   return titleY + 10;
+}
+
+export function addClinicPdfAddress(doc: jsPDF, settings: AppSettings, y: number) {
+  const { width, left, right, muted } = clinicPdf;
+  const address = settings.clinic_address?.trim();
+  if (!address) return;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.setTextColor(...muted);
+  doc.text(doc.splitTextToSize(address, right - left), width / 2, y, { align: "center" });
 }
