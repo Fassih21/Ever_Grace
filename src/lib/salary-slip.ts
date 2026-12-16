@@ -1,4 +1,4 @@
-import { addClinicPdfHeader, clinicPdf } from "./clinic-pdf";
+import { addClinicPdfAddress, addClinicPdfHeader, clinicPdf } from "./clinic-pdf";
 import { fmtDate } from "./format";
 import { downloadBlob } from "./invoice";
 import { fetchSettings } from "./settings";
@@ -22,7 +22,8 @@ export async function buildSalarySlipPdf(slip: SalarySlip, print = false) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const { left, right, ink, jade, line } = clinicPdf;
   doc.setProperties({ title: `Salary slip - ${slip.staff.name} - ${slip.month.slice(0, 7)}` });
-  let y = (await addClinicPdfHeader(doc, "SALARY SLIP", await fetchSettings())) + 6;
+  const settings = await fetchSettings();
+  let y = (await addClinicPdfHeader(doc, "SALARY SLIP", settings)) + 6;
 
   const month = fmtDate(slip.month, { month: "long", year: "numeric" });
   const paidDate = slip.paidOn
@@ -89,6 +90,8 @@ export async function buildSalarySlipPdf(slip: SalarySlip, print = false) {
   if (slip.deductions > 0) row("Other deductions", slip.deductions);
   row("Advance deducted", slip.advance);
   row("Net payable", slip.net, true);
+
+  addClinicPdfAddress(doc, settings, 290);
 
   if (print) doc.autoPrint();
   return doc.output("blob");
