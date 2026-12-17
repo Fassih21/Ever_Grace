@@ -218,6 +218,7 @@ function StaffProfileForm({
     gender: staff?.gender ?? "",
     age: String(staff?.age ?? ""),
     designation: staff?.designation ?? "",
+    phone: staff?.phone ?? "",
     active: staff?.active ?? true,
   });
   const [month, setMonth] = useState(() => todayPK().slice(0, 7));
@@ -254,6 +255,7 @@ function StaffProfileForm({
       active: form.active,
       salary: !canEditPay || amount === existingRate ? null : amount,
       effectiveMonth: staff ? effectiveMonth : null,
+      ...(form.phone.trim() !== (staff?.phone ?? "") && { phone: form.phone.trim() || null }),
     };
     if (staff?.active && !changes.active) {
       save.reset();
@@ -302,6 +304,15 @@ function StaffProfileForm({
           <Input
             value={form.designation}
             onChange={(event) => setForm({ ...form, designation: event.target.value })}
+          />
+        </label>
+        <label className={`${field} sm:col-span-2`}>
+          Contact number
+          <Input
+            type="tel"
+            inputMode="tel"
+            value={form.phone}
+            onChange={(event) => setForm({ ...form, phone: event.target.value })}
           />
         </label>
         {canEditPay && <label className={field}>
