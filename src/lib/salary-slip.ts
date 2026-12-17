@@ -11,7 +11,7 @@ import {
 } from "./staff-payroll";
 
 export type SalarySlip = SalaryAmounts & {
-  staff: Pick<StaffProfile, "name" | "age" | "gender" | "designation">;
+  staff: Pick<StaffProfile, "name" | "age" | "gender" | "designation" | "phone">;
   month: string;
   status: SalaryEntry["status"] | "draft";
   paidOn?: string | null;
@@ -23,7 +23,7 @@ export async function buildSalarySlipPdf(slip: SalarySlip, print = false) {
   const { left, right, ink, jade, line } = clinicPdf;
   doc.setProperties({ title: `Salary slip - ${slip.staff.name} - ${slip.month.slice(0, 7)}` });
   const settings = await fetchSettings();
-  let y = (await addClinicPdfHeader(doc, "SALARY SLIP", settings)) + 6;
+  let y = (await addClinicPdfHeader(doc, "SALARY SLIP", settings, "Skin Care Clinic (Private Company Limited)")) + 6;
 
   const month = fmtDate(slip.month, { month: "long", year: "numeric" });
   const paidDate = slip.paidOn
@@ -37,36 +37,42 @@ export async function buildSalarySlipPdf(slip: SalarySlip, print = false) {
       : slip.status === "pending"
         ? "Pending"
         : "Draft";
-  const details = [
-    ["Month", month],
-    ["Name", slip.staff.name],
-    ["Gender", staffGenderLabel(slip.staff.gender)],
-    ["Age", slip.staff.age == null ? "Not specified" : String(slip.staff.age)],
-    ["Designation", slip.staff.designation || "Not specified"],
-    ["Payment status", status],
-  ] as const;
+  const generatedAt = new Date().toLocaleString("en-GB", {
+    timeZone: "Asia/Karachi",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const rows: [string, string][][] = [
+    [["Name", slip.staff.name], ["Gender", staffGenderLabel(slip.staff.gender)]],
+    [
+      ["Age", slip.staff.age == null ? "Not specified" : String(slip.staff.age)],
+      ["Contact Number", slip.staff.phone || "Not specified"],
+    ],
+    [["Designation", slip.staff.designation || "Not specified"], ["Month", month]],
+    [["Payment status", status], ["Date and Time", generatedAt]],
+  ];
 
-  const valueX = left + 39;
+  const rightColumnX = 112;
   doc.setTextColor(...ink);
   doc.setFontSize(10);
-  for (const [label, value] of details) {
-    if (y > 273) {
-      doc.addPage();
-      y = 20;
+  for (const cells of rows) {
+    const columns = cells.map(([label, value], index) => {
+      const x = index ? rightColumnX : left;
+      doc.setFont("helvetica", "normal");
+      const lines: string[] = doc.splitTextToSize(value, (index ? right : rightColumnX - 4) - x - 32);
+      return { label, lines, x };
+    });
+    for (const { label, lines, x } of columns) {
+      doc.setFont("helvetica", "bold");
+      doc.text(label, x, y);
+      doc.setFont("helvetica", "normal");
+      doc.text(lines, x + 32, y);
     }
-    doc.setFont("helvetica", "bold");
-    doc.text(label, left, y);
-    doc.setFont("helvetica", "normal");
-    const lines: string[] = doc.splitTextToSize(value, right - valueX);
-    for (const text of lines) {
-      if (y > 273) {
-        doc.addPage();
-        y = 20;
-      }
-      doc.text(text, valueX, y);
-      y += 6;
-    }
-    y += 1;
+    y += Math.max(...columns.map((column) => column.lines.length)) * 5 + 3;
   }
 
   if (y > 225) {
@@ -91,6 +97,10 @@ export async function buildSalarySlipPdf(slip: SalarySlip, print = false) {
   row("Advance deducted", slip.advance);
   row("Net payable", slip.net, true);
 
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10);
+  doc.setTextColor(...ink);
+  doc.text("Private Company Limited", clinicPdf.width / 2, 283, { align: "center" });
   addClinicPdfAddress(doc, settings, 290);
 
   if (print) doc.autoPrint();

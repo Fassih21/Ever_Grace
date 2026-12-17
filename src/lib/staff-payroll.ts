@@ -11,6 +11,7 @@ export type StaffProfile = Omit<Tables<"staff">, "base_salary"> & {
   gender?: string | null;
   age?: number | null;
   designation?: string | null;
+  phone?: string | null;
 };
 export type SalaryEntry = Tables<"salaries">;
 export type StaffSalaryRate = { staff_id: string; effective_month: string; amount: number };
@@ -48,14 +49,20 @@ export function useStaff(includeSalary = false) {
         if (result.error) throw result.error;
         return result;
       });
-      if (!includeSalary) return roster;
+      // Phone is read separately so the roster still loads before staff-phone.sql is run.
+      const phones = await Promise.resolve(db.from("staff").select("id,phone"))
+        .then((result) => (result.error ? [] : ((result.data ?? []) as { id: string; phone: string | null }[])))
+        .catch(() => []);
+      const phoneById = new Map(phones.map((member) => [member.id, member.phone]));
+      const members: StaffProfile[] = roster.map((member) => ({ ...member, phone: phoneById.get(member.id) ?? null }));
+      if (!includeSalary) return members;
       const rates = await pageAll(async (from, to) => {
         const result = await clinicDb.from("clinic_staff_base_salary").select("staff_id,base_salary").order("staff_id").range(from, to);
         if (result.error) throw result.error;
         return result;
       });
       const baseById = new Map(rates.map((member) => [member.staff_id, member.base_salary]));
-      return roster.map((member) => {
+      return members.map((member) => {
         const salary = baseById.get(member.id);
         if (salary === undefined) throw new Error("Could not load current staff salary rates");
         return { ...member, base_salary: salary };
@@ -179,6 +186,7 @@ export type StaffFormValues = {
   active: boolean;
   salary: number | null;
   effectiveMonth: string | null;
+  phone?: string | null;
 };
 
 export async function saveStaffProfile(input: StaffFormValues) {
@@ -194,6 +202,11 @@ export async function saveStaffProfile(input: StaffFormValues) {
     p_effective_month: input.effectiveMonth,
   });
   if (error) throw error;
+  // undefined means the number was not changed.
+  if (input.phone !== undefined) {
+    const result = await db.rpc("set_staff_phone", { p_staff_id: input.id, p_phone: input.phone });
+    if (result.error) throw result.error;
+  }
 }
 
 export async function deactivateStaff(staffId: string) {

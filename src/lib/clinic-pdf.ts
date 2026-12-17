@@ -35,7 +35,7 @@ async function loadLogo() {
   }
 }
 
-export async function addClinicPdfHeader(doc: jsPDF, title: string, settings: AppSettings) {
+export async function addClinicPdfHeader(doc: jsPDF, title: string, settings: AppSettings, subtitle = "Skin Care Clinic") {
   const { width, left, right, ink, muted, jade, line } = clinicPdf;
   const logo = await loadLogo();
   const top = 14;
@@ -57,7 +57,7 @@ export async function addClinicPdfHeader(doc: jsPDF, title: string, settings: Ap
   doc.setFont("helvetica", "normal");
   doc.setFontSize(11);
   doc.setTextColor(...muted);
-  doc.text("Skin Care Clinic", nameX, top + 17);
+  doc.text(subtitle, nameX, top + 17);
 
   const phone = settings.clinic_phone?.trim() || DEFAULTS.clinic_phone;
   const email = settings.clinic_email?.trim() || DEFAULTS.clinic_email;
