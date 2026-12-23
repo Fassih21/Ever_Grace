@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Evergrace Clinic</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --cream: #f7f2ec;
+        --paper: #fffdf9;
+        --ink: #2f241c;
+        --muted: #756555;
+        --bronze: #8b6b46;
+        --bronze-dark: #6f5234;
+        --line: #e7dcd0;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        min-height: 100%;
+        margin: 0;
+      }
+
+      body {
+        display: grid;
+        place-items: center;
+        min-height: 100vh;
+        padding: 32px;
+        color: var(--ink);
+        background:
+          radial-gradient(circle at 15% 10%, rgba(139, 107, 70, 0.1), transparent 34rem),
+          radial-gradient(circle at 88% 88%, rgba(139, 107, 70, 0.08), transparent 30rem),
+          var(--cream);
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+
+      main {
+        width: min(100%, 540px);
+        padding: 44px 46px 40px;
+        text-align: center;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 28px;
+        box-shadow:
+          0 24px 70px rgba(70, 49, 29, 0.12),
+          0 2px 8px rgba(70, 49, 29, 0.05);
+      }
+
+      .logo {
+        display: block;
+        width: 190px;
+        height: auto;
+        margin: 0 auto 28px;
+      }
+
+      .status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 16px;
+        padding: 7px 13px;
+        color: var(--bronze-dark);
+        background: #f3e9dd;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .status-dot {
+        width: 8px;
+        height: 8px;
+        background: var(--bronze);
+        border-radius: 50%;
+        box-shadow: 0 0 0 4px rgba(139, 107, 70, 0.14);
+      }
+
+      h1 {
+        margin: 0 0 12px;
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: clamp(30px, 5vw, 40px);
+        font-weight: 500;
+        letter-spacing: -0.02em;
+      }
+
+      p {
+        max-width: 400px;
+        margin: 0 auto 28px;
+        color: var(--muted);
+        font-size: 16px;
+        line-height: 1.65;
+      }
+
+      .retry {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 154px;
+        min-height: 48px;
+        padding: 0 28px;
+        color: #fff;
+        background: var(--bronze);
+        border: 1px solid var(--bronze);
+        border-radius: 12px;
+        box-shadow: 0 8px 20px rgba(111, 82, 52, 0.22);
+        font-size: 15px;
+        font-weight: 700;
+        text-decoration: none;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          transform 140ms ease;
+      }
+
+      .retry:hover {
+        background: var(--bronze-dark);
+        border-color: var(--bronze-dark);
+        transform: translateY(-1px);
+      }
+
+      .retry:focus-visible {
+        outline: 3px solid rgba(139, 107, 70, 0.35);
+        outline-offset: 3px;
+      }
+
+      .hint {
+        margin: 18px 0 0;
+        font-size: 13px;
+      }
+
+      @media (max-width: 560px) {
+        body {
+          padding: 18px;
+        }
+
+        main {
+          padding: 34px 24px 30px;
+          border-radius: 22px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img class="logo" src="assets/logo.png" alt="Evergrace Aesthetics Clinic" />
+      <div class="status"><span class="status-dot" aria-hidden="true"></span>No connection</div>
+      <h1>You're offline</h1>
+      <p>
+        Evergrace Clinic couldn't reach the server. Check your internet connection, then try again to
+        continue working.
+      </p>
+      <a class="retry" href="https://ever-grace.webstudio880.workers.dev/">Retry</a>
+      <p class="hint">Your saved login will remain available on this computer.</p>
+    </main>
+  </body>
+</html>

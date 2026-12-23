@@ -30,3 +30,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Electron desktop wrapper
+desktop/node_modules
+desktop/dist
